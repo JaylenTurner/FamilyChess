@@ -1,0 +1,1 @@
+{"dependencies":{"ws":"^8.18.0"},"description":"Multiplayer WebSocket server for family chess","engines":{"node":">=18"},"main":"server.js","name":"family-chess-server","private":true,"scripts":{"start":"node server.js"},"version":"1.0.0"}

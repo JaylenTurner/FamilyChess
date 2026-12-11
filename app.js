@@ -1,0 +1,2698 @@
+/* ============================================================
+   Family Chess Club — app.js
+   Vanilla JS, no build step, no frameworks.
+
+   Pieces of the puzzle:
+   - config.js  -> window.CHESS_SERVER_URL
+   - chess.js   -> window.ChessEngine (rules: moves, check, mate)
+   - puzzles.js -> window.PUZZLES (mate-in-1 / mate-in-2 puzzles)
+   - app.js     -> everything on screen (this file)
+
+   Sections:
+     1. Small helpers + app state
+     2. Talking to the chess engine
+     3. The board (shared by every mode) + tap-to-move + confirm
+     4. Home screen, options screens, How to Play
+     5. Playing online (create / join / lobby / games / spectating)
+     6. Playing on this device (vs computer, pass & play) + the computer brain
+     7. Puzzle Rush
+     8. Start-up
+   ============================================================ */
+(function () {
+  'use strict';
+
+  /* ----------------------------------------------------------
+     1. Small helpers + app state
+     ---------------------------------------------------------- */
+
+  var appEl = document.getElementById('app');
+  var toastEl = document.getElementById('toast');
+  var modalRoot = document.getElementById('modal-root');
+  var overlayRoot = document.getElementById('overlay-root');
+
+  function $(sel, root) { return (root || document).querySelector(sel); }
+  function $$(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
+
+  // Escape text that came from a person (names, server messages) before
+  // putting it into HTML, so nobody can sneak markup into the page.
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function store(key, value) {
+    try {
+      if (value === undefined) return window.localStorage.getItem(key);
+      if (value === null) window.localStorage.removeItem(key);
+      else window.localStorage.setItem(key, value);
+    } catch (e) { /* private mode etc. — the club still works */ }
+    return null;
+  }
+
+  var toastTimer = null;
+  function toast(message) {
+    if (!toastEl) return;
+    toastEl.textContent = message;
+    toastEl.classList.add('show');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 4200);
+  }
+
+  // Friendly yes/no dialog. onYes runs only if they tap the yes button.
+  function confirmDialog(title, body, yesLabel, onYes) {
+    modalRoot.innerHTML =
+      '<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-label="' + esc(title) + '">' +
+      '<h2>' + esc(title) + '</h2><p>' + esc(body) + '</p>' +
+      '<div class="btn-row">' +
+      '<button type="button" class="big-btn btn-secondary" id="modal-no">Not yet</button>' +
+      '<button type="button" class="big-btn btn-danger" id="modal-yes">' + esc(yesLabel) + '</button>' +
+      '</div></div></div>';
+    var no = $('#modal-no'), yes = $('#modal-yes');
+    function close() { modalRoot.innerHTML = ''; }
+    if (no) { no.addEventListener('click', close); no.focus(); }
+    if (yes) yes.addEventListener('click', function () { close(); onYes(); });
+  }
+
+  function showOverlay(html) { overlayRoot.innerHTML = '<div class="overlay">' + html + '</div>'; }
+  function hideOverlay() { overlayRoot.innerHTML = ''; }
+
+  function formatClock(ms) {
+    if (ms == null || !isFinite(ms)) return '--:--';
+    ms = Math.max(0, ms);
+    var totalSec = Math.ceil(ms / 1000);
+    var m = Math.floor(totalSec / 60);
+    var s = totalSec % 60;
+    return m + ':' + (s < 10 ? '0' : '') + s;
+  }
+
+  function shuffle(arr) {
+    var a = arr.slice();
+    for (var i = a.length - 1; i > 0; i--) {
+      var j = Math.floor(Math.random() * (i + 1));
+      var t = a[i]; a[i] = a[j]; a[j] = t;
+    }
+    return a;
+  }
+
+  // Which server do we talk to?
+  //  1. ?server=... in the link wins (handy for testing)
+  //  2. page opened on localhost -> local test server
+  //  3. otherwise the real clubhouse from config.js
+  function serverUrl() {
+    try {
+      var q = new URLSearchParams(window.location.search).get('server');
+      if (q) return q;
+    } catch (e) { /* older browser: fall through */ }
+    var host = window.location.hostname;
+    if (host === 'localhost' || host === '127.0.0.1') return 'ws://localhost:10000';
+    return window.CHESS_SERVER_URL || 'wss://family-chess-server.onrender.com';
+  }
+
+  var MODE_INFO = {
+    duel:        { icon: '♞', name: 'Play a Friend',       desc: 'One game against one person. Make a code, share it, play.' },
+    koth:        { icon: '♜', name: 'King of the Hill',    desc: 'Winner stays on. Everyone else lines up for their turn.' },
+    tournament:  { icon: '♛', name: 'Tournament',          desc: '4 players. Two semi-finals, then a final for the crown.' },
+    roundrobin:  { icon: '♝', name: 'Round Robin League',  desc: 'Everybody plays everybody. Most points wins the league.' },
+    computer:    { icon: '♟', name: 'Play the Computer',   desc: 'Practice on your own, easy to hard. No code needed.' },
+    pass:        { icon: '♙', name: 'Pass & Play',         desc: 'Two people, one phone or tablet. Take turns.' },
+    puzzle:      { icon: '♔', name: 'Puzzle Rush',         desc: 'Find checkmate, fast. How many can you solve in 3 minutes?' },
+    howto:       { icon: '?', name: 'How to Play',         desc: 'New to chess? Start here. Plain words, no jargon.' }
+  };
+
+  var S = {
+    screen: 'home',            // home | options | howto | online | local | puzzle | puzzle-done
+    name: store('fc-name') || '',
+    showCoords: store('fc-coords') !== 'off',
+    options: {
+      mode: 'duel',
+      timerSec: 600,           // 300 = 5 min, 600 = 10 min, 0 = no timer
+      color: 'random',         // duel + computer: white | black | random
+      chess960: false,
+      handicap: 'none',        // none | hostLess | guestLess
+      difficulty: 'easy',      // computer: easy | medium | hard
+      passWhite: '',
+      passBlack: '',
+      flipPass: true
+    },
+    online: {
+      ws: null,
+      wantConnected: false,    // true while we should keep (re)connecting
+      joined: false,           // have we ever joined this room?
+      pending: null,           // first message to send when the socket opens
+      code: null,
+      playerId: null,
+      token: null,
+      state: null,             // latest room state from the server
+      clockOffsetMs: 0,        // server time minus our time
+      connectDeadline: 0,      // give up on first connect after this
+      reconnectDelayMs: 1000,
+      reconnectTimer: null,
+      wakeTimer: null,
+      awaitingJoin: false,     // sent create/join/rejoin, waiting for 'joined'
+      connectFailedShown: false,
+      opponentAwaySince: null, // when our opponent dropped (for Claim win)
+      spectateGameId: null,
+      lastGameKey: null        // gameId+fen we last drew (to reset taps)
+    },
+    local: null,               // vs-computer / pass-&-play game
+    puzzle: null,              // puzzle rush run
+    orientationOverride: null  // 'w' | 'b' when the player flips the board by hand
+  };
+
+  /* ----------------------------------------------------------
+     2. Talking to the chess engine (window.ChessEngine)
+     Squares: 0 = a1 ... 63 = h8. Pieces: 'P'..'K' white, 'p'..'k' black.
+     ---------------------------------------------------------- */
+
+  var E = window.ChessEngine || null;
+
+  var GLYPHS = {
+    K: '♔', Q: '♕', R: '♖', B: '♗', N: '♘', P: '♙',
+    k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟'
+  };
+  var PIECE_NAMES = { k: 'king', q: 'queen', r: 'rook', b: 'bishop', n: 'knight', p: 'pawn' };
+  var PIECE_VALUES = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+
+  function pieceColor(piece) {
+    if (!piece) return null;
+    return piece === piece.toUpperCase() ? 'w' : 'b';
+  }
+  function colorWord(c) { return c === 'w' ? 'White' : 'Black'; }
+
+  function squareName(sq) {
+    if (E && E.squareName) {
+      try { return E.squareName(sq); } catch (e) { /* fall through */ }
+    }
+    return 'abcdefgh'[sq % 8] + (Math.floor(sq / 8) + 1);
+  }
+
+  function parseFEN(fen) {
+    if (!E || !fen) return null;
+    try { return E.parseFEN(fen); } catch (e) { return null; }
+  }
+
+  function freshState(chess960) {
+    if (!E) return null;
+    try {
+      if (E.initialState) return E.initialState({ chess960: !!chess960 });
+    } catch (e) { /* fall through to FEN */ }
+    return parseFEN('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1');
+  }
+
+  // All legal moves for the side to move, or just from one square.
+  function legalMoves(state, fromSq) {
+    if (!E || !state) return [];
+    try {
+      var moves = (fromSq == null) ? E.legalMoves(state) : E.legalMoves(state, fromSq);
+      if (!moves) return [];
+      if (fromSq != null) moves = moves.filter(function (m) { return m.from === fromSq; });
+      return moves;
+    } catch (e) { return []; }
+  }
+
+  function applyMove(state, move) {
+    try { return E.applyMove(state, move); } catch (e) { return state; }
+  }
+
+  function moveSAN(state, move) {
+    try { return E.moveToSAN(state, move); } catch (e) {
+      return squareName(move.from) + '-' + squareName(move.to);
+    }
+  }
+
+  function gameStatus(state) {
+    var fallback = { over: false, check: false, checkmate: false, stalemate: false, draw: false, result: null, reason: null };
+    if (!E || !state) return fallback;
+    try { return E.gameStatus(state) || fallback; } catch (e) { return fallback; }
+  }
+
+  function findKing(state, color) {
+    var target = color === 'w' ? 'K' : 'k';
+    for (var i = 0; i < 64; i++) if (state.board[i] === target) return i;
+    return -1;
+  }
+
+  // Pieces each side has captured, worked out from what is missing.
+  // Returns { byWhite: ['p','n',...], byBlack: [...], diff: points white is ahead }
+  function capturedInfo(state) {
+    var start = { p: 8, n: 2, b: 2, r: 2, q: 1 };
+    var onBoard = { w: {}, b: {} };
+    var i, piece, c, kind;
+    for (i = 0; i < 64; i++) {
+      piece = state.board[i];
+      if (!piece) continue;
+      c = pieceColor(piece);
+      kind = piece.toLowerCase();
+      onBoard[c][kind] = (onBoard[c][kind] || 0) + 1;
+    }
+    function missing(color) {
+      var out = [];
+      ['q', 'r', 'b', 'n', 'p'].forEach(function (k) {
+        var gone = start[k] - (onBoard[color][k] || 0);
+        for (var n = 0; n < gone; n++) out.push(k);
+      });
+      return out;
+    }
+    var byWhite = missing('b'); // black pieces that are gone = white captured them
+    var byBlack = missing('w');
+    function total(list) {
+      return list.reduce(function (sum, k) { return sum + PIECE_VALUES[k]; }, 0);
+    }
+    return { byWhite: byWhite, byBlack: byBlack, diff: total(byWhite) - total(byBlack) };
+  }
+
+  function capturedRowHTML(capturedKinds, capturedColor, diffForThisRow) {
+    var glyphs = capturedKinds.map(function (k) {
+      var piece = capturedColor === 'w' ? k.toUpperCase() : k;
+      return '<span class="cap-' + (capturedColor === 'w' ? 'white' : 'black') + '">' + GLYPHS[piece] + '</span>';
+    }).join('');
+    var diff = diffForThisRow > 0 ? '<span class="material-diff">+' + diffForThisRow + '</span>' : '';
+    return '<div class="captured-row" aria-hidden="true">' + (glyphs || '&nbsp;') + diff + '</div>';
+  }
+
+  function moveListHTML(sans) {
+    if (!sans || !sans.length) {
+      return '<p class="muted">No moves yet. White goes first.</p>';
+    }
+    var rows = '';
+    for (var i = 0; i < sans.length; i += 2) {
+      rows += '<tr><td class="move-num">' + (i / 2 + 1) + '.</td><td>' + esc(sans[i]) +
+        '</td><td>' + esc(sans[i + 1] || '') + '</td></tr>';
+    }
+    return '<div class="move-list" id="move-list"><table>' + rows + '</table></div>';
+  }
+  function scrollMoveList() {
+    var el = $('#move-list');
+    if (el) el.scrollTop = el.scrollHeight;
+  }
+
+  /* ----------------------------------------------------------
+     3. The board — shared by every mode.
+     Tap your piece -> dots show where it can go.
+     Tap a dotted square -> PREVIEW: the piece moves on screen,
+     but nothing counts until you tap the big Confirm button.
+     ---------------------------------------------------------- */
+
+  var boardUI = {
+    slot: null,          // element the board lives in
+    confirmSlot: null,   // element under the board for Confirm / Cancel
+    current: null,       // options from the latest mountBoard() call
+    selected: null,      // square tapped first
+    preview: null,       // { from, to, move, choices, stateAfter, san }
+    contextKey: null     // changes when the position changes -> clear taps
+  };
+
+  function clearBoardTaps() {
+    boardUI.selected = null;
+    boardUI.preview = null;
+  }
+
+  // opts: { state, orientation:'w'|'b', movable:'w'|'b'|'both'|null,
+  //         lastMove:{from,to}|null, hintSq, contextKey, onConfirm(move) }
+  function mountBoard(slot, confirmSlot, opts) {
+    boardUI.slot = slot;
+    boardUI.confirmSlot = confirmSlot;
+    boardUI.current = opts;
+    if (opts.contextKey !== boardUI.contextKey) {
+      boardUI.contextKey = opts.contextKey;
+      clearBoardTaps();
+    }
+    drawBoard();
+    drawConfirmBar();
+  }
+
+  function refreshBoard() {
+    if (boardUI.slot && boardUI.current) {
+      drawBoard();
+      drawConfirmBar();
+    }
+  }
+
+  function drawBoard() {
+    var opts = boardUI.current;
+    if (!opts || !boardUI.slot) return;
+    var state = boardUI.preview ? boardUI.preview.stateAfter : opts.state;
+    if (!state) {
+      boardUI.slot.innerHTML = '<div class="banner bad">Sorry — the board could not load. Please refresh the page.</div>';
+      return;
+    }
+    var orientation = opts.orientation || 'w';
+    var legalDests = {};
+    if (boardUI.selected != null && !boardUI.preview) {
+      legalMoves(opts.state, boardUI.selected).forEach(function (m) {
+        var target = opts.state.board[m.to];
+        var isCapture = m.capture || m.ep ||
+          (target && pieceColor(target) !== opts.state.turn);
+        legalDests[m.to] = isCapture ? 'capture' : 'move';
+      });
+    }
+    var status = gameStatus(state);
+    var checkSq = status.check ? findKing(state, state.turn) : -1;
+
+    var board = document.createElement('div');
+    board.className = 'board';
+    board.id = 'the-board';
+    board.setAttribute('role', 'grid');
+    board.setAttribute('aria-label', 'Chess board');
+
+    // Walk the squares in display order (top-left first for whoever is viewing).
+    var ranks = orientation === 'w' ? [7,6,5,4,3,2,1,0] : [0,1,2,3,4,5,6,7];
+    var files = orientation === 'w' ? [0,1,2,3,4,5,6,7] : [7,6,5,4,3,2,1,0];
+
+    ranks.forEach(function (rank, rowIdx) {
+      files.forEach(function (file, colIdx) {
+        var sq = rank * 8 + file;
+        var piece = state.board[sq];
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'square ' + (((file + rank) % 2 === 0) ? 'dark' : 'light');
+        btn.dataset.sq = sq;
+
+        var label = squareName(sq);
+        if (piece) {
+          label += ', ' + (pieceColor(piece) === 'w' ? 'white ' : 'black ') +
+            PIECE_NAMES[piece.toLowerCase()];
+        } else {
+          label += ', empty';
+        }
+        if (legalDests[sq]) label += ', you can move here';
+        btn.setAttribute('aria-label', label);
+
+        if (boardUI.selected === sq) btn.classList.add('selected');
+        if (opts.lastMove && (opts.lastMove.from === sq || opts.lastMove.to === sq)) {
+          btn.classList.add('last-move');
+        }
+        if (boardUI.preview && boardUI.preview.from === sq) btn.classList.add('preview-from');
+        if (boardUI.preview && boardUI.preview.to === sq) btn.classList.add('preview-to');
+        if (sq === checkSq) btn.classList.add('check');
+        if (opts.hintSq === sq && !boardUI.preview) btn.classList.add('hint-sq');
+
+        var inner = '';
+        if (piece) {
+          inner += '<span class="piece ' + (pieceColor(piece) === 'w' ? 'white' : 'black') +
+            '" aria-hidden="true">' + GLYPHS[piece] + '</span>';
+        }
+        if (legalDests[sq] === 'move') inner += '<span class="dot" aria-hidden="true"></span>';
+        if (legalDests[sq] === 'capture') inner += '<span class="capture-ring" aria-hidden="true"></span>';
+        if (S.showCoords) {
+          if (colIdx === 0) inner += '<span class="coord coord-rank" aria-hidden="true">' + (rank + 1) + '</span>';
+          if (rowIdx === 7) inner += '<span class="coord coord-file" aria-hidden="true">' + 'abcdefgh'[file] + '</span>';
+        }
+        btn.innerHTML = inner;
+        btn.addEventListener('click', function () { onSquareTap(sq); });
+        board.appendChild(btn);
+      });
+    });
+
+    boardUI.slot.innerHTML = '';
+    boardUI.slot.appendChild(board);
+  }
+
+  function canMoveNow() {
+    var opts = boardUI.current;
+    if (!opts || !opts.state || !opts.movable) return false;
+    if (opts.movable === 'both') return true;
+    return opts.movable === opts.state.turn;
+  }
+
+  function onSquareTap(sq) {
+    var opts = boardUI.current;
+    if (!opts || boardUI.preview) return; // preview waits for Confirm / Cancel
+    if (!canMoveNow()) return;
+    var state = opts.state;
+    var piece = state.board[sq];
+    var isOwn = piece && pieceColor(piece) === state.turn;
+
+    if (boardUI.selected != null) {
+      var destMoves = legalMoves(state, boardUI.selected).filter(function (m) { return m.to === sq; });
+      if (destMoves.length) {
+        startPreview(destMoves);
+        return;
+      }
+      if (isOwn) {
+        boardUI.selected = sq;
+        refreshBoard();
+        return;
+      }
+      boardUI.selected = null;
+      refreshBoard();
+      return;
+    }
+    if (isOwn) {
+      boardUI.selected = sq;
+      refreshBoard();
+    }
+  }
+
+  function startPreview(destMoves) {
+    var state = boardUI.current.state;
+    // A pawn reaching the far end can become queen/rook/bishop/knight.
+    // Queen is the usual choice, so it starts selected.
+    var chosen = destMoves[0];
+    destMoves.forEach(function (m) {
+      if (m.promotion && String(m.promotion).toLowerCase() === 'q') chosen = m;
+    });
+    boardUI.preview = {
+      from: chosen.from,
+      to: chosen.to,
+      move: chosen,
+      choices: destMoves,
+      stateAfter: applyMove(state, chosen),
+      san: moveSAN(state, chosen)
+    };
+    boardUI.selected = null;
+    refreshBoard();
+    var confirmBtn = $('#confirm-move-btn');
+    if (confirmBtn) confirmBtn.focus();
+  }
+
+  function drawConfirmBar() {
+    var slot = boardUI.confirmSlot;
+    if (!slot) return;
+    var opts = boardUI.current;
+
+    if (!boardUI.preview) {
+      var hint = '';
+      if (opts && opts.movable && canMoveNow()) {
+        hint = boardUI.selected != null
+          ? 'Now tap a dotted square to see the move.'
+          : 'Tap one of your pieces to see where it can go.';
+      }
+      slot.innerHTML = hint ? '<div class="confirm-hint">' + esc(hint) + '</div>' : '';
+      return;
+    }
+
+    var p = boardUI.preview;
+    var isPromotion = p.choices.some(function (m) { return !!m.promotion; });
+    var promoHTML = '';
+    if (isPromotion) {
+      var moverColor = opts.state.turn;
+      var names = { q: 'Queen', r: 'Rook', b: 'Bishop', n: 'Knight' };
+      promoHTML = '<p><strong>Your pawn reached the end!</strong> What should it become?</p><div class="promo-row">' +
+        ['q', 'r', 'b', 'n'].map(function (kind) {
+          var piece = moverColor === 'w' ? kind.toUpperCase() : kind;
+          var active = p.move.promotion && String(p.move.promotion).toLowerCase() === kind;
+          return '<button type="button" class="promo-btn' + (active ? ' active' : '') +
+            '" data-promo="' + kind + '" aria-pressed="' + (active ? 'true' : 'false') + '">' +
+            '<span class="promo-glyph piece ' + (moverColor === 'w' ? 'white' : 'black') + '">' +
+            GLYPHS[piece] + '</span>' + names[kind] + '</button>';
+        }).join('') + '</div>';
+    }
+
+    slot.innerHTML =
+      '<div class="confirm-bar" role="group" aria-label="Confirm your move">' +
+      '<div class="confirm-text">Move ' + esc(squareName(p.from)) + ' to ' + esc(squareName(p.to)) +
+      (p.san ? ' <span class="muted">(' + esc(p.san) + ')</span>' : '') + '?</div>' +
+      promoHTML +
+      '<div class="btn-row">' +
+      '<button type="button" class="big-btn btn-secondary" id="cancel-move-btn">Cancel</button>' +
+      '<button type="button" class="big-btn btn-primary" id="confirm-move-btn">✓ Confirm Move</button>' +
+      '</div></div>';
+
+    $$('.promo-btn', slot).forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var kind = btn.dataset.promo;
+        var match = null;
+        p.choices.forEach(function (m) {
+          if (m.promotion && String(m.promotion).toLowerCase() === kind) match = m;
+        });
+        if (!match) return;
+        p.move = match;
+        p.stateAfter = applyMove(boardUI.current.state, match);
+        p.san = moveSAN(boardUI.current.state, match);
+        refreshBoard();
+      });
+    });
+
+    var cancelBtn = $('#cancel-move-btn', slot);
+    if (cancelBtn) cancelBtn.addEventListener('click', function () {
+      boardUI.preview = null;
+      refreshBoard();
+    });
+
+    var confirmBtn = $('#confirm-move-btn', slot);
+    if (confirmBtn) confirmBtn.addEventListener('click', function () {
+      var move = boardUI.preview.move;
+      var onConfirm = boardUI.current.onConfirm;
+      boardUI.preview = null;
+      boardUI.selected = null;
+      if (onConfirm) onConfirm(move);
+    });
+  }
+
+  function shakeBoard() {
+    var board = $('#the-board');
+    if (!board) return;
+    board.classList.remove('shake');
+    // Restart the animation even if it just played.
+    void board.offsetWidth;
+    board.classList.add('shake');
+  }
+
+  // Standard game-screen skeleton: opponent on top, you at the bottom,
+  // board + confirm bar in the middle, side panel for moves and buttons.
+  // Names/clocks/captured rows are filled by fillPlayerBars().
+  function gameSkeletonHTML(turnBannerHTML, sidePanelHTML) {
+    return '<div class="game-layout">' +
+      '<div class="board-col">' +
+      turnBannerHTML +
+      '<div id="bar-top"></div>' +
+      '<div id="board-slot"></div>' +
+      '<div id="bar-bottom"></div>' +
+      '<div id="confirm-slot" class="confirm-slot"></div>' +
+      '</div>' +
+      '<div class="side-panel">' + sidePanelHTML + '</div>' +
+      '</div>';
+  }
+
+  function playerBarHTML(name, sub, clockId, clockColor, capturedHTML) {
+    return '<div class="player-bar">' +
+      '<div class="player-name">' + esc(name) +
+      (sub ? ' <span class="player-sub">' + esc(sub) + '</span>' : '') + '</div>' +
+      '<div class="clock" id="' + clockId + '" data-clock-color="' + clockColor + '">--:--</div>' +
+      '</div>' + capturedHTML;
+  }
+
+  function settingsRowHTML(extraHTML) {
+    return '<div class="settings-row">' +
+      '<label class="check-row"><input type="checkbox" id="coords-toggle"' +
+      (S.showCoords ? ' checked' : '') + '> Square labels (a–h, 1–8)</label>' +
+      '<button type="button" class="big-btn btn-ghost" data-action="flip-board">Flip board</button>' +
+      (extraHTML || '') +
+      '</div>';
+  }
+
+  function bindSettingsRow(onFlip) {
+    var toggle = $('#coords-toggle');
+    if (toggle) toggle.addEventListener('change', function () {
+      S.showCoords = toggle.checked;
+      store('fc-coords', S.showCoords ? 'on' : 'off');
+      refreshBoard();
+    });
+    var flipBtn = $('[data-action="flip-board"]');
+    if (flipBtn && onFlip) flipBtn.addEventListener('click', onFlip);
+  }
+
+  function topBarHTML() {
+    return '<div class="topbar">' +
+      '<div class="brand"><span class="brand-piece">♞</span> Family Chess Club</div>' +
+      '<button type="button" class="big-btn btn-ghost" data-action="go-home">Home</button>' +
+      '</div>';
+  }
+
+  /* ----------------------------------------------------------
+     4. Home screen, options screens, How to Play
+     ---------------------------------------------------------- */
+
+  function savedSession() {
+    try {
+      var raw = store('fc-session');
+      if (!raw) return null;
+      var s = JSON.parse(raw);
+      if (s && s.code && s.token) return s;
+    } catch (e) { /* ignore */ }
+    return null;
+  }
+
+  function readNameInput() {
+    var input = $('#name-input');
+    if (input) {
+      S.name = input.value.trim().slice(0, 24);
+      store('fc-name', S.name);
+    }
+    return S.name;
+  }
+
+  function requireName() {
+    var name = readNameInput();
+    if (!name) {
+      toast('First, type your name at the top — so family knows who they are playing.');
+      var input = $('#name-input');
+      if (input) { input.focus(); input.scrollIntoView({ block: 'center' }); }
+      return null;
+    }
+    return name;
+  }
+
+  function renderHome() {
+    S.screen = 'home';
+    S.orientationOverride = null;
+    clearBoardTaps();
+    var session = savedSession();
+    var engineWarning = E ? '' :
+      '<div class="banner bad">Oh no — the chess board itself did not load. Please refresh the page. ' +
+      'If it keeps happening, tell whoever set up the club.</div>';
+
+    var modeCards = Object.keys(MODE_INFO).map(function (mode) {
+      var info = MODE_INFO[mode];
+      return '<button type="button" class="mode-card" data-action="choose-mode" data-mode="' + mode + '">' +
+        '<span class="mode-icon" aria-hidden="true">' + info.icon + '</span>' +
+        '<span><span class="mode-name">' + esc(info.name) + '</span>' +
+        '<span class="mode-desc">' + esc(info.desc) + '</span></span></button>';
+    }).join('');
+
+    appEl.innerHTML =
+      '<div class="hero">' +
+      '<div class="hero-piece" aria-hidden="true">♞</div>' +
+      '<h1>Family Chess Club</h1>' +
+      '<p class="tagline">Chess with the people you love — across the table or across the country.</p>' +
+      '</div>' +
+      engineWarning +
+      '<div class="card">' +
+      '<div class="field"><label for="name-input">Your name</label>' +
+      '<input class="text-input" id="name-input" type="text" autocomplete="name" maxlength="24" ' +
+      'placeholder="e.g. Grandpa" value="' + esc(S.name) + '"></div>' +
+      '<p class="muted">This is the name family will see in games. We will remember it on this device.</p>' +
+      '</div>' +
+      (session
+        ? '<div class="rejoin-banner"><p><strong>You have a game waiting</strong> (code ' + esc(session.code) + ').</p>' +
+          '<div class="btn-row"><button type="button" class="big-btn btn-primary" data-action="rejoin">Rejoin your game</button>' +
+          '<button type="button" class="big-btn btn-ghost" data-action="forget-session">Forget it</button></div></div>'
+        : '') +
+      '<div class="join-box">' +
+      '<h2>Got a code? Type it here</h2>' +
+      '<p class="muted">If someone in the family made a game, they will give you a short code like <strong>ABC123</strong>.</p>' +
+      '<div class="join-row">' +
+      '<input class="text-input" id="join-code" type="text" autocomplete="off" autocapitalize="characters" ' +
+      'maxlength="10" placeholder="CODE" aria-label="Game code">' +
+      '<button type="button" class="big-btn btn-primary" data-action="join">Join game</button>' +
+      '</div></div>' +
+      '<h2 class="center">Or start something new</h2>' +
+      '<div class="mode-grid">' + modeCards + '</div>' +
+      '<p class="footer-note">Every move asks you to confirm before it counts — no accidental taps. ' +
+      'Take your time, have fun, and be kind to whoever loses.</p>';
+
+    var nameInput = $('#name-input');
+    if (nameInput) nameInput.addEventListener('change', readNameInput);
+    var codeInput = $('#join-code');
+    if (codeInput) {
+      codeInput.addEventListener('input', function () {
+        codeInput.value = codeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      });
+      codeInput.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter') joinWithCode();
+      });
+    }
+    window.scrollTo(0, 0);
+  }
+
+  function toggleGroupHTML(label, group, choices, current) {
+    return '<div class="field"><label>' + esc(label) + '</label><div class="toggle-row" role="group" aria-label="' + esc(label) + '">' +
+      choices.map(function (choice) {
+        var active = String(choice.value) === String(current);
+        return '<button type="button" class="toggle-btn' + (active ? ' active' : '') +
+          '" data-opt-group="' + group + '" data-opt-value="' + esc(choice.value) +
+          '" aria-pressed="' + (active ? 'true' : 'false') + '">' + esc(choice.label) +
+          (choice.sub ? '<small>' + esc(choice.sub) + '</small>' : '') + '</button>';
+      }).join('') + '</div></div>';
+  }
+
+  var TIMER_CHOICES = [
+    { value: 300, label: '5 minutes', sub: 'quick game' },
+    { value: 600, label: '10 minutes', sub: 'relaxed' },
+    { value: 0, label: 'No timer', sub: 'take all day' }
+  ];
+
+  function renderOptions(mode) {
+    S.screen = 'options';
+    S.options.mode = mode;
+    var o = S.options;
+    var info = MODE_INFO[mode];
+    var isOnline = ['duel', 'koth', 'tournament', 'roundrobin'].indexOf(mode) !== -1;
+    var body = '';
+
+    if (mode === 'puzzle') {
+      body = '<p>You get <strong>3 minutes</strong>. Each puzzle is a position where one side can force ' +
+        'checkmate in 1 or 2 moves — and that side is you.</p>' +
+        '<p>Find the winning move, tap <strong>Confirm Move</strong>, and the next puzzle appears. ' +
+        'Wrong guesses cost you time, not points. Stuck? The Hint button helps.</p>' +
+        '<div class="btn-row"><button type="button" class="big-btn btn-primary" data-action="start-puzzle">Start Puzzle Rush</button></div>';
+    } else {
+      if (mode === 'computer') {
+        body += toggleGroupHTML('How strong should the computer be?', 'difficulty', [
+          { value: 'easy', label: 'Easy', sub: 'still learning' },
+          { value: 'medium', label: 'Medium', sub: 'a fair fight' },
+          { value: 'hard', label: 'Hard', sub: 'bring your best' }
+        ], o.difficulty);
+        body += toggleGroupHTML('Which color do you want?', 'color', [
+          { value: 'white', label: 'White', sub: 'you move first' },
+          { value: 'black', label: 'Black', sub: 'computer starts' },
+          { value: 'random', label: 'Surprise me', sub: 'coin flip' }
+        ], o.color);
+      }
+      if (mode === 'duel') {
+        body += toggleGroupHTML('Which color do you want?', 'color', [
+          { value: 'white', label: 'White', sub: 'you move first' },
+          { value: 'black', label: 'Black', sub: 'they start' },
+          { value: 'random', label: 'Surprise me', sub: 'coin flip' }
+        ], o.color);
+        body += toggleGroupHTML('Clocks — want to even things up?', 'handicap', [
+          { value: 'none', label: 'Fair clocks', sub: 'same time each' },
+          { value: 'hostLess', label: 'Give them more time', sub: 'you get less' },
+          { value: 'guestLess', label: 'Give me more time', sub: 'they get less' }
+        ], o.handicap);
+        body += '<label class="check-row"><input type="checkbox" id="opt-chess960"' +
+          (o.chess960 ? ' checked' : '') + '> <span>Chess960 — the back-row pieces start shuffled. ' +
+          'A fun twist once normal chess feels easy.</span></label>';
+      }
+      if (mode === 'pass') {
+        body += '<div class="field"><label for="pass-white">White player name</label>' +
+          '<input class="text-input" id="pass-white" type="text" maxlength="24" placeholder="White" value="' + esc(o.passWhite) + '"></div>' +
+          '<div class="field"><label for="pass-black">Black player name</label>' +
+          '<input class="text-input" id="pass-black" type="text" maxlength="24" placeholder="Black" value="' + esc(o.passBlack) + '"></div>' +
+          '<label class="check-row"><input type="checkbox" id="opt-flip-pass"' +
+          (o.flipPass ? ' checked' : '') + '> <span>Flip the board each turn, so it always faces the player who is moving.</span></label>';
+      }
+      body += toggleGroupHTML('Timer — how long does each player get for the whole game?', 'timerSec', TIMER_CHOICES, o.timerSec);
+
+      if (mode === 'tournament') {
+        body += '<p class="muted">You will get a code to share. The game starts when 4 players have joined ' +
+          'and you tap Start. Losers can watch the final.</p>';
+      } else if (mode === 'roundrobin') {
+        body += '<p class="muted">You will get a code to share. Best with 3–6 players. ' +
+          'When everyone is in, tap Start. Win = 1 point, draw = half a point.</p>';
+      } else if (mode === 'koth') {
+        body += '<p class="muted">You will get a code to share. The first two players start right away; ' +
+          'everyone else lines up and watches. Winner stays on!</p>';
+      } else if (mode === 'duel') {
+        body += '<p class="muted">You will get a code to share with your opponent. ' +
+          'The game starts as soon as they join.</p>';
+      }
+
+      var startLabel = isOnline ? 'Make my game & get a code'
+        : (mode === 'computer' ? 'Start game' : 'Start — White to move');
+      body += '<div class="btn-row">' +
+        '<button type="button" class="big-btn btn-secondary" data-action="go-home">Back</button>' +
+        '<button type="button" class="big-btn btn-primary" data-action="start-from-options">' + startLabel + '</button>' +
+        '</div>';
+    }
+
+    appEl.innerHTML = topBarHTML() +
+      '<div class="card"><h1>' + esc(info.name) + '</h1>' +
+      '<p class="muted">' + esc(info.desc) + '</p>' + body + '</div>';
+
+    $$('[data-opt-group]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        savePassNames();
+        var group = btn.dataset.optGroup;
+        var value = btn.dataset.optValue;
+        S.options[group] = group === 'timerSec' ? parseInt(value, 10) : value;
+        renderOptions(mode);
+      });
+    });
+    var c960 = $('#opt-chess960');
+    if (c960) c960.addEventListener('change', function () { S.options.chess960 = c960.checked; });
+    var flip = $('#opt-flip-pass');
+    if (flip) flip.addEventListener('change', function () { S.options.flipPass = flip.checked; });
+    window.scrollTo(0, 0);
+  }
+
+  function savePassNames() {
+    var w = $('#pass-white'), b = $('#pass-black');
+    if (w) S.options.passWhite = w.value.trim().slice(0, 24);
+    if (b) S.options.passBlack = b.value.trim().slice(0, 24);
+  }
+
+  /* ---------- How to Play ---------- */
+
+  function miniDiagram(piece, dots, captures) {
+    var cells = '';
+    for (var row = 0; row < 5; row++) {
+      for (var col = 0; col < 5; col++) {
+        var dx = col - 2, dy = row - 2;
+        var cls = 'mini-cell ' + (((col + row) % 2 === 0) ? 'light' : 'dark');
+        var content = '';
+        if (dx === 0 && dy === 0) {
+          content = '<span class="piece white">' + GLYPHS[piece] + '</span>';
+        } else if (captures && captures.some(function (d) { return d[0] === dx && d[1] === dy; })) {
+          content = '<span class="mini-x" aria-hidden="true">×</span>';
+        } else if (dots.some(function (d) { return d[0] === dx && d[1] === dy; })) {
+          content = '<span class="mini-dot" aria-hidden="true"></span>';
+        }
+        cells += '<div class="' + cls + '">' + content + '</div>';
+      }
+    }
+    return '<div class="mini-grid" aria-hidden="true">' + cells + '</div>';
+  }
+
+  function lineDots(directions, steps) {
+    var out = [];
+    directions.forEach(function (d) {
+      for (var i = 1; i <= steps; i++) {
+        var x = d[0] * i, y = d[1] * i;
+        if (Math.abs(x) <= 2 && Math.abs(y) <= 2) out.push([x, y]);
+      }
+    });
+    return out;
+  }
+
+  function renderHowTo() {
+    S.screen = 'howto';
+    var diag = [[1,1],[1,-1],[-1,1],[-1,-1]];
+    var straight = [[1,0],[-1,0],[0,1],[0,-1]];
+    var pieces = [
+      { piece: 'P', title: 'Pawn ♙ — the little foot soldier',
+        dots: [[0,-1],[0,-2]], captures: [[-1,-1],[1,-1]],
+        text: 'Pawns march straight forward one square (two squares on their very first move). ' +
+          'But they capture diagonally — the red × squares. If a pawn reaches the far end of the board, ' +
+          'it turns into a queen (or rook, bishop, or knight). That is called promotion, and it is a big deal.' },
+      { piece: 'N', title: 'Knight ♘ — the horse that jumps',
+        dots: [[1,-2],[2,-1],[2,1],[1,2],[-1,2],[-2,1],[-2,-1],[-1,-2]], captures: [],
+        text: 'Knights move in an L shape: two squares one way, then one square to the side. ' +
+          'They are the only piece that can jump over others. Sneaky and wonderful.' },
+      { piece: 'B', title: 'Bishop ♗ — the diagonal slider',
+        dots: lineDots(diag, 2), captures: [],
+        text: 'Bishops glide diagonally as far as the path is clear. Each bishop stays on its own color forever.' },
+      { piece: 'R', title: 'Rook ♖ — the castle tower',
+        dots: lineDots(straight, 2), captures: [],
+        text: 'Rooks charge straight up, down, left, and right as far as the path is clear. Very strong, especially near the end.' },
+      { piece: 'Q', title: 'Queen ♕ — the most powerful piece',
+        dots: lineDots(diag.concat(straight), 2), captures: [],
+        text: 'The queen moves like a rook and a bishop combined — any direction, any distance. ' +
+          'Protect yours, and watch out for theirs.' },
+      { piece: 'K', title: 'King ♔ — the one you protect',
+        dots: lineDots(diag.concat(straight), 1), captures: [],
+        text: 'The king moves one square in any direction. He is not strong, but he is everything: ' +
+          'if he cannot escape, the game is over.' }
+    ];
+
+    var pieceRows = pieces.map(function (p) {
+      return '<div class="piece-row">' + miniDiagram(p.piece, p.dots, p.captures) +
+        '<div class="piece-text"><h3>' + esc(p.title) + '</h3><p>' + esc(p.text) + '</p></div></div>';
+    }).join('');
+
+    appEl.innerHTML = topBarHTML() +
+      '<div class="howto">' +
+      '<div class="card"><h1>How to Play</h1>' +
+      '<p>Chess is a game for two players. <strong>White always moves first.</strong> ' +
+      'On your turn, move one of your pieces. If you land on an opponent piece, you capture it — it leaves the board.</p>' +
+      '<h2>The goal</h2>' +
+      '<p>The goal is <strong>checkmate</strong>: trap the other king so he is under attack and has no safe move. ' +
+      'You never actually capture the king — the game ends the moment he is trapped.</p>' +
+      '<h2>Three words to know</h2>' +
+      '<p><strong>Check</strong> — your king is under attack right now. You must get him safe on this move: ' +
+      'move the king, block the attack, or capture the attacker.</p>' +
+      '<p><strong>Checkmate</strong> — your king is in check and nothing can save him. The other player wins.</p>' +
+      '<p><strong>Stalemate</strong> — it is your turn, you are <em>not</em> in check, but you have no legal move at all. ' +
+      'That is a draw (a tie), even if you are losing badly. A famous escape hatch!</p>' +
+      '<p class="muted">Games can also end in a draw if both players agree, if neither side has enough pieces left to mate, ' +
+      'or if the same position keeps repeating. The club will tell you in plain words when it happens.</p>' +
+      '</div>' +
+
+      '<div class="card"><h2>How each piece moves</h2>' +
+      '<p class="muted">Dots show where the piece in the middle can go. Pieces cannot jump over others (except the knight), ' +
+      'and cannot land on their own pieces.</p>' + pieceRows +
+      '<h3>Two special moves</h3>' +
+      '<p><strong>Castling</strong> — once per game, your king and a rook can swap toward each other to tuck the king safely ' +
+      'in the corner. Tap your king, and if castling is allowed you will see the destination dotted.</p>' +
+      '<p><strong>En passant</strong> — a rare pawn capture with a French name. If it ever comes up, the dots will show it. ' +
+      'Do not worry about memorizing it.</p>' +
+      '</div>' +
+
+      '<div class="card"><h2>Playing with family here</h2>' +
+      '<h3>Codes and rooms</h3>' +
+      '<p>When you start an online game, you get a short <strong>code</strong>. Read it out, text it, or tap Share. ' +
+      'Family types the code on the home screen under “Got a code?” and lands right in your game. ' +
+      'No accounts, no passwords.</p>' +
+      '<p>If your connection drops mid-game, do not panic — reopen the page and tap <strong>Rejoin your game</strong>. ' +
+      'Your seat is saved.</p>' +
+      '<h3>The ways to play</h3>' +
+      '<p><strong>Play a Friend</strong> — one game, two players.</p>' +
+      '<p><strong>King of the Hill</strong> — winner stays on the board, loser goes to the back of the line. ' +
+      'Great when the whole family is around.</p>' +
+      '<p><strong>Tournament</strong> — 4 players: two semi-finals, winners meet in the final.</p>' +
+      '<p><strong>Round Robin League</strong> — everybody plays everybody once. Points add up in the standings.</p>' +
+      '<p><strong>Play the Computer</strong> — practice alone, from gentle to tough.</p>' +
+      '<p><strong>Pass &amp; Play</strong> — two people sharing one phone or tablet.</p>' +
+      '<p><strong>Puzzle Rush</strong> — 3 minutes to find as many checkmates as you can.</p>' +
+      '<h3>Timers</h3>' +
+      '<p>Each player gets their own clock for the whole game — 5 minutes, 10 minutes, or no timer at all. ' +
+      'Your clock only runs on your turn. If your time runs out, you lose, so keep an eye on it when it turns red. ' +
+      'New players: pick 10 minutes or No timer and relax.</p>' +
+      '<h3>No accidental moves</h3>' +
+      '<p>Tap a piece to see its dots, tap a dotted square to preview the move, then tap the big green ' +
+      '<strong>Confirm Move</strong> button. Nothing counts until you confirm. Fat fingers welcome.</p>' +
+      '<div class="btn-row"><button type="button" class="big-btn btn-primary" data-action="go-home">Back to the clubhouse</button></div>' +
+      '</div></div>';
+    window.scrollTo(0, 0);
+  }
+
+  /* ----------------------------------------------------------
+     5. Playing online
+     One WebSocket to the clubhouse server. We send small JSON
+     messages; the server sends back the whole room state and
+     we redraw. If the connection drops, we quietly reconnect
+     and rejoin with our saved token.
+     ---------------------------------------------------------- */
+
+  function onlineSend(obj) {
+    var ws = S.online.ws;
+    if (ws && ws.readyState === 1) {
+      try { ws.send(JSON.stringify(obj)); return true; } catch (e) { /* fall through */ }
+    }
+    toast('Connection hiccup — give it a second and try again.');
+    return false;
+  }
+
+  function startOnline(pendingMessage) {
+    var o = S.online;
+    o.wantConnected = true;
+    o.joined = false;
+    o.state = null;
+    o.pending = pendingMessage;
+    o.connectDeadline = Date.now() + 90000;
+    o.reconnectDelayMs = 1000;
+    o.awaitingJoin = false;
+    o.connectFailedShown = false;
+    o.opponentAwaySince = null;
+    o.spectateGameId = null;
+    S.screen = 'online';
+    S.orientationOverride = null;
+    renderConnecting('Connecting to the clubhouse…');
+    connectSocket();
+  }
+
+  function connectSocket() {
+    var o = S.online;
+    if (!o.wantConnected) return;
+    if (o.ws && (o.ws.readyState === 0 || o.ws.readyState === 1)) return;
+
+    var ws;
+    try {
+      ws = new WebSocket(serverUrl());
+    } catch (e) {
+      scheduleReconnect();
+      return;
+    }
+    o.ws = ws;
+
+    // The free server naps when nobody is playing. If it takes more
+    // than a moment to answer, explain instead of leaving a blank stare.
+    if (o.wakeTimer) clearTimeout(o.wakeTimer);
+    o.wakeTimer = setTimeout(function () {
+      if (o.wantConnected && !o.joined && ws.readyState !== 1) {
+        showOverlay(
+          '<div class="spinner" aria-hidden="true"></div>' +
+          '<div class="overlay-big">Waking up the clubhouse…</div>' +
+          '<p>The first game of the day can take up to a minute while the lights come on. Hang tight!</p>' +
+          '<button type="button" class="big-btn btn-secondary" id="wake-cancel">Cancel</button>');
+        var cancel = $('#wake-cancel');
+        if (cancel) cancel.addEventListener('click', function () { leaveOnline(false); });
+      }
+    }, 1500);
+
+    ws.onopen = function () {
+      if (o.wakeTimer) clearTimeout(o.wakeTimer);
+      hideOverlay();
+      o.reconnectDelayMs = 1000;
+      if (o.pending) {
+        o.awaitingJoin = true;
+        try { ws.send(JSON.stringify(o.pending)); } catch (e) { /* onclose will retry */ }
+      } else if (o.code && o.token) {
+        o.awaitingJoin = true;
+        try { ws.send(JSON.stringify({ type: 'rejoin', code: o.code, token: o.token })); } catch (e) { /* retry */ }
+      }
+      if (o.joined && S.screen === 'online') renderOnline();
+    };
+
+    ws.onmessage = function (ev) {
+      var msg;
+      try { msg = JSON.parse(ev.data); } catch (e) { return; }
+      handleOnlineMessage(msg);
+    };
+
+    ws.onerror = function () { /* onclose follows and handles retry */ };
+
+    ws.onclose = function () {
+      if (o.wakeTimer) clearTimeout(o.wakeTimer);
+      if (o.ws === ws) o.ws = null;
+      if (!o.wantConnected) return;
+      if (!o.joined && Date.now() > o.connectDeadline) {
+        showConnectFailed();
+        return;
+      }
+      if (o.joined && S.screen === 'online') renderOnline(); // shows Reconnecting banner
+      scheduleReconnect();
+    };
+  }
+
+  function scheduleReconnect() {
+    var o = S.online;
+    if (!o.wantConnected || o.reconnectTimer) return;
+    var delay = o.joined ? o.reconnectDelayMs : 2500;
+    o.reconnectTimer = setTimeout(function () {
+      o.reconnectTimer = null;
+      connectSocket();
+    }, delay);
+    o.reconnectDelayMs = Math.min(o.reconnectDelayMs * 2, 10000);
+  }
+
+  function showConnectFailed() {
+    showOverlay(
+      '<div class="overlay-big">We could not reach the clubhouse</div>' +
+      '<p>The server may still be waking up, or the internet may be having a moment. ' +
+      'Check your connection and try again.</p>' +
+      '<div class="btn-row" style="justify-content:center">' +
+      '<button type="button" class="big-btn btn-secondary" id="connect-home">Back home</button>' +
+      '<button type="button" class="big-btn btn-primary" id="connect-retry">Try again</button>' +
+      '</div>');
+    var retry = $('#connect-retry'), home = $('#connect-home');
+    if (retry) retry.addEventListener('click', function () {
+      hideOverlay();
+      S.online.connectFailedShown = false;
+      S.online.connectDeadline = Date.now() + 90000;
+      S.online.reconnectDelayMs = 1000;
+      renderConnecting('Connecting to the clubhouse…');
+      connectSocket();
+    });
+    if (home) home.addEventListener('click', function () { leaveOnline(false); });
+  }
+
+  function handleOnlineMessage(msg) {
+    var o = S.online;
+    if (msg.type === 'error') {
+      var message = msg.message || 'Something went wrong. Please try again.';
+      if (!o.joined || o.awaitingJoin) {
+        // Bad code, full room, game already started, or our saved seat
+        // is gone. Stop trying, go home, and say why in plain words.
+        // Only forget the saved session if this was a rejoin attempt.
+        var wasRejoin = (o.pending && o.pending.type === 'rejoin') ||
+          (o.joined && o.awaitingJoin);
+        leaveOnline(wasRejoin);
+        toast(message);
+      } else {
+        toast(message);
+      }
+      return;
+    }
+    if (msg.type === 'joined') {
+      o.joined = true;
+      o.awaitingJoin = false;
+      o.pending = null;
+      o.code = msg.code || o.code;
+      o.playerId = msg.playerId || o.playerId;
+      o.token = msg.token || o.token;
+      if (o.code && o.token) {
+        store('fc-session', JSON.stringify({ code: o.code, token: o.token, playerId: o.playerId }));
+      }
+      if (msg.state) acceptOnlineState(msg.state);
+      hideOverlay();
+      renderOnline();
+      return;
+    }
+    if (msg.type === 'state' && msg.state) {
+      if (o.awaitingJoin) { o.awaitingJoin = false; o.joined = true; hideOverlay(); }
+      acceptOnlineState(msg.state);
+      if (S.screen === 'online') renderOnline();
+    }
+  }
+
+  function acceptOnlineState(state) {
+    var o = S.online;
+    o.state = state;
+    if (state.code) o.code = state.code;
+    if (state.serverNow) o.clockOffsetMs = state.serverNow - Date.now();
+    // Track how long our opponent has been disconnected (for Claim win).
+    var myGame = myActiveGame(state);
+    var opponent = null;
+    if (myGame) {
+      var oppId = myGame.whiteId === o.playerId ? myGame.blackId : myGame.whiteId;
+      opponent = playerById(state, oppId);
+    }
+    if (opponent && !opponent.connected) {
+      if (!o.opponentAwaySince) o.opponentAwaySince = Date.now();
+    } else {
+      o.opponentAwaySince = null;
+    }
+  }
+
+  // clearSession=false keeps the saved seat (e.g. cancelling a connect,
+  // or a failed join with a typo'd code should not lose a real game).
+  function leaveOnline(clearSession) {
+    var o = S.online;
+    var ws = o.ws;
+    o.wantConnected = false;
+    if (o.reconnectTimer) { clearTimeout(o.reconnectTimer); o.reconnectTimer = null; }
+    if (o.wakeTimer) { clearTimeout(o.wakeTimer); o.wakeTimer = null; }
+    if (ws && ws.readyState === 1) {
+      try { ws.send(JSON.stringify({ type: 'leave' })); } catch (e) { /* closing anyway */ }
+    }
+    if (ws) { try { ws.close(); } catch (e) { /* ignore */ } }
+    o.ws = null;
+    o.joined = false;
+    o.pending = null;
+    o.state = null;
+    o.code = null;
+    o.token = null;
+    o.playerId = null;
+    o.opponentAwaySince = null;
+    o.awaitingJoin = false;
+    if (clearSession !== false) store('fc-session', null);
+    hideOverlay();
+    renderHome();
+  }
+
+  function createOnlineGame() {
+    var name = S.name || readNameInput();
+    if (!name) {
+      renderHome();
+      toast('First, type your name at the top — so family knows who they are playing.');
+      return;
+    }
+    var o = S.options;
+    startOnline({
+      type: 'create',
+      mode: o.mode,
+      name: name,
+      options: {
+        timerSec: o.timerSec,
+        color: o.mode === 'duel' ? o.color : 'random',
+        chess960: o.mode === 'duel' ? !!o.chess960 : false,
+        handicap: o.mode === 'duel' ? o.handicap : 'none'
+      }
+    });
+  }
+
+  function joinWithCode() {
+    var name = requireName();
+    if (!name) return;
+    var input = $('#join-code');
+    var code = input ? input.value.trim().toUpperCase() : '';
+    if (!code) {
+      toast('Type the code your family gave you — it looks like ABC123.');
+      if (input) input.focus();
+      return;
+    }
+    startOnline({ type: 'join', code: code, name: name });
+  }
+
+  function rejoinSaved() {
+    var session = savedSession();
+    if (!session) { renderHome(); return; }
+    S.online.code = session.code;
+    S.online.token = session.token;
+    S.online.playerId = session.playerId || null;
+    startOnline({ type: 'rejoin', code: session.code, token: session.token });
+  }
+
+  /* ----- Reading the room state ----- */
+
+  // Button data attributes are always strings; hand the server back
+  // the game id in whatever type it originally sent us.
+  function resolveGameId(datasetValue) {
+    var state = S.online.state;
+    if (state) {
+      var found = null;
+      (state.games || []).forEach(function (g) {
+        if (String(g.id) === String(datasetValue)) found = g.id;
+      });
+      if (found !== null) return found;
+    }
+    return datasetValue;
+  }
+
+  function playerById(state, id) {
+    if (!state || !id) return null;
+    var found = null;
+    (state.players || []).forEach(function (p) { if (p.id === id) found = p; });
+    return found;
+  }
+  function playerName(state, id) {
+    var p = playerById(state, id);
+    return p ? p.name : 'Waiting…';
+  }
+  function myGames(state) {
+    return (state.games || []).filter(function (g) {
+      return g.whiteId === S.online.playerId || g.blackId === S.online.playerId;
+    });
+  }
+  function myActiveGame(state) {
+    if (!state) return null;
+    var mine = myGames(state).filter(function (g) { return g.status === 'active'; });
+    return mine[0] || null;
+  }
+  function myWaitingGame(state) {
+    var mine = myGames(state).filter(function (g) { return g.status === 'waiting'; });
+    return mine[0] || null;
+  }
+  function activeGames(state) {
+    return (state.games || []).filter(function (g) { return g.status === 'active'; });
+  }
+
+  function reasonWords(reason) {
+    var r = String(reason || '').toLowerCase();
+    if (r.indexOf('checkmate') !== -1 || r === 'mate') return 'checkmate';
+    if (r.indexOf('stalemate') !== -1) return 'stalemate';
+    if (r.indexOf('time') !== -1 || r.indexOf('flag') !== -1 || r.indexOf('clock') !== -1) return 'timeout';
+    if (r.indexOf('resign') !== -1) return 'resign';
+    if (r.indexOf('forfeit') !== -1 || r.indexOf('disconnect') !== -1 || r.indexOf('abandon') !== -1 || r.indexOf('left') !== -1) return 'forfeit';
+    if (r.indexOf('repetition') !== -1) return 'repetition';
+    if (r.indexOf('insufficient') !== -1 || r.indexOf('material') !== -1) return 'insufficient';
+    if (r.indexOf('agreement') !== -1 || r.indexOf('agreed') !== -1) return 'agreement';
+    if (r.indexOf('fifty') !== -1 || r.indexOf('50') !== -1) return 'fifty';
+    return r;
+  }
+
+  // Plain-language result, e.g. "Checkmate! Jaylen wins"
+  function resultHeadline(state, game) {
+    var reason = reasonWords(game.reason);
+    if (game.winnerId) {
+      var winner = playerName(state, game.winnerId);
+      var loserId = game.winnerId === game.whiteId ? game.blackId : game.whiteId;
+      var loser = playerName(state, loserId);
+      if (reason === 'checkmate') return 'Checkmate! ' + winner + ' wins';
+      if (reason === 'timeout') return "Time's up — " + winner + ' wins';
+      if (reason === 'resign') return winner + ' wins — ' + loser + ' resigned';
+      if (reason === 'forfeit') return winner + ' wins — ' + loser + ' left the game';
+      return winner + ' wins';
+    }
+    if (reason === 'stalemate') return 'Draw by stalemate';
+    if (reason === 'repetition') return 'Draw — the same position kept repeating';
+    if (reason === 'insufficient') return 'Draw — not enough pieces left to checkmate';
+    if (reason === 'agreement') return 'Draw — both players agreed';
+    if (reason === 'fifty') return 'Draw — 50 moves with no capture or pawn move';
+    return "It's a draw";
+  }
+
+  function timerSummary(state) {
+    var t = state.options && state.options.timerSec;
+    if (!t) return 'No timer';
+    return (t / 60) + ' minutes each';
+  }
+
+  function playersListHTML(state) {
+    var rows = (state.players || []).map(function (p) {
+      var badges = '';
+      if (p.id === state.hostId) badges += ' <span class="host-badge">host</span>';
+      if (p.id === S.online.playerId) badges += ' <span class="host-badge">you</span>';
+      if (p.streak) badges += ' <span class="streak-badge">streak: ' + p.streak + '</span>';
+      return '<li class="player-row">' +
+        '<span class="' + (p.connected ? 'dot-connected' : 'dot-away') + '" aria-hidden="true"></span>' +
+        '<span class="who">' + esc(p.name) + badges + '</span>' +
+        '<span class="muted">' + (p.connected ? '' : 'away') + '</span></li>';
+    }).join('');
+    return '<ul class="player-list">' + rows + '</ul>';
+  }
+
+  function standingsHTML(state) {
+    var players = (state.players || []).slice().sort(function (a, b) {
+      return (b.points || 0) - (a.points || 0) || (b.wins || 0) - (a.wins || 0);
+    });
+    var rows = players.map(function (p, i) {
+      return '<tr' + (p.id === S.online.playerId ? ' class="me"' : '') + '>' +
+        '<td>' + (i + 1) + '. ' + esc(p.name) + (p.id === S.online.playerId ? ' (you)' : '') + '</td>' +
+        '<td class="num"><strong>' + (p.points == null ? 0 : p.points) + '</strong></td>' +
+        '<td class="num">' + (p.wins || 0) + '</td>' +
+        '<td class="num">' + (p.draws || 0) + '</td>' +
+        '<td class="num">' + (p.losses || 0) + '</td></tr>';
+    }).join('');
+    return '<div class="panel-card"><h3>Standings</h3>' +
+      '<table class="standings"><tr><th>Player</th><th class="num">Points</th>' +
+      '<th class="num">Won</th><th class="num">Drew</th><th class="num">Lost</th></tr>' +
+      rows + '</table>' +
+      '<p class="muted">Win = 1 point, draw = half a point.</p></div>';
+  }
+
+  function pairingLineHTML(state, game) {
+    var result;
+    if (game.status === 'finished') {
+      result = game.winnerId ? esc(playerName(state, game.winnerId)) + ' won' : 'Draw';
+    } else if (game.status === 'active') {
+      result = 'Playing…';
+    } else {
+      result = 'Waiting';
+    }
+    return '<div class="pairing"><span>' +
+      (game.label ? '<span class="pair-label">' + esc(game.label) + '</span>' : '') +
+      esc(playerName(state, game.whiteId)) + ' <span class="muted">(White)</span> vs ' +
+      esc(playerName(state, game.blackId)) + ' <span class="muted">(Black)</span></span>' +
+      '<span class="pair-result">' + result + '</span></div>';
+  }
+
+  function bracketHTML(state) {
+    var games = (state.games || []).slice();
+    if (!games.length) return '';
+    var rounds = {};
+    games.forEach(function (g) {
+      var r = g.round || 1;
+      if (!rounds[r]) rounds[r] = [];
+      rounds[r].push(g);
+    });
+    var roundNums = Object.keys(rounds).map(Number).sort(function (a, b) { return a - b; });
+    var html = '<div class="panel-card"><h3>' +
+      (state.mode === 'tournament' ? 'Tournament bracket' : 'Games') + '</h3>';
+    roundNums.forEach(function (r) {
+      var heading;
+      if (state.mode === 'tournament') {
+        heading = r === roundNums[roundNums.length - 1] && roundNums.length > 1 ? 'Final' : 'Semi-finals';
+      } else {
+        heading = 'Round ' + r;
+      }
+      html += '<h3>' + heading + '</h3>' +
+        rounds[r].map(function (g) { return pairingLineHTML(state, g); }).join('');
+    });
+    return html + '</div>';
+  }
+
+  function queueHTML(state) {
+    var queue = state.queue || [];
+    var streaks = (state.players || []).slice()
+      .sort(function (a, b) { return (b.streak || 0) - (a.streak || 0); });
+    var queueRows = queue.length
+      ? queue.map(function (id, i) {
+          var p = playerById(state, id);
+          return '<li class="player-row"><span class="who">' + (i + 1) + '. ' + esc(playerName(state, id)) +
+            (id === S.online.playerId ? ' (you)' : '') + '</span>' +
+            (p && p.streak ? '<span class="streak-badge">streak: ' + p.streak + '</span>' : '') + '</li>';
+        }).join('')
+      : '<li class="player-row"><span class="who muted">Nobody waiting right now.</span></li>';
+    var streakRows = streaks.map(function (p) {
+      return '<li class="player-row"><span class="who">' + esc(p.name) +
+        (p.id === S.online.playerId ? ' (you)' : '') + '</span>' +
+        '<span class="streak-badge">streak: ' + (p.streak || 0) + '</span></li>';
+    }).join('');
+    return '<div class="panel-card"><h3>Line for the board</h3>' +
+      '<ul class="player-list">' + queueRows + '</ul>' +
+      '<h3>Winning streaks</h3><ul class="player-list">' + streakRows + '</ul></div>';
+  }
+
+  function modePanelHTML(state) {
+    if (state.mode === 'roundrobin') return standingsHTML(state) + bracketHTML(state);
+    if (state.mode === 'tournament') return bracketHTML(state);
+    if (state.mode === 'koth') return queueHTML(state);
+    return '';
+  }
+
+  /* ----- Online screens ----- */
+
+  function renderConnecting(message) {
+    appEl.innerHTML = topBarHTML() +
+      '<div class="card center"><div class="spinner" style="margin:10px auto" aria-hidden="true"></div>' +
+      '<h2>' + esc(message) + '</h2>' +
+      '<p class="muted">One moment…</p></div>';
+  }
+
+  function reconnectBannerHTML() {
+    var o = S.online;
+    if (o.joined && o.wantConnected && (!o.ws || o.ws.readyState !== 1)) {
+      return '<div class="banner warn" role="status">Reconnecting… your seat is saved, hang tight.</div>';
+    }
+    return '';
+  }
+
+  function renderOnline() {
+    var state = S.online.state;
+    if (!state) { renderConnecting('Connecting to the clubhouse…'); return; }
+    S.screen = 'online';
+
+    if (state.phase === 'lobby') { renderLobby(state); return; }
+
+    var mine = myActiveGame(state) || myWaitingGame(state);
+    if (mine && state.phase === 'playing') { renderOnlineGame(state, mine); return; }
+
+    // A finished duel stays on the board (result + Rematch), whether the
+    // server calls the room 'playing' or 'finished'.
+    if (state.mode === 'duel') {
+      var myDone = myGames(state).filter(function (g) { return g.status === 'finished'; });
+      if (myDone.length) { renderOnlineGame(state, myDone[myDone.length - 1]); return; }
+    }
+
+    if (state.phase === 'finished') { renderOnlineFinished(state); return; }
+
+    // Playing, but I'm not in a live game: spectate / sit out this round.
+    var note = '';
+    var myFinished = myGames(state).filter(function (g) { return g.status === 'finished'; });
+    if (state.mode === 'koth') {
+      note = myFinished.length
+        ? resultHeadline(state, myFinished[myFinished.length - 1]) +
+          '. You are in line — winner stays on, so watch and wait for your turn.'
+        : 'You are in line for the board. Winner stays on!';
+    } else if (state.mode === 'tournament') {
+      note = myFinished.length
+        ? resultHeadline(state, myFinished[myFinished.length - 1]) + '. Watch the rest of the tournament!'
+        : 'Watch the tournament unfold.';
+    } else if (state.mode === 'roundrobin') {
+      note = "You're sitting out this round. Watch a game while you wait.";
+    }
+    renderSpectate(state, note);
+  }
+
+  function renderLobby(state) {
+    var info = MODE_INFO[state.mode] || MODE_INFO.duel;
+    var count = (state.players || []).length;
+    var isHost = state.hostId === S.online.playerId;
+    var waitingText;
+    if (state.mode === 'duel') {
+      waitingText = count < 2
+        ? 'Share the code with your opponent. The game starts the moment they join.'
+        : 'Your opponent is here — starting…';
+    } else if (state.mode === 'koth') {
+      waitingText = count < 2
+        ? 'Share the code. The first two players start; everyone else lines up.'
+        : 'Starting… winner stays on!';
+    } else if (state.mode === 'tournament') {
+      waitingText = count < 3
+        ? 'Share the code. Best with 4 players — ' + count + ' of 4 are here. (3 works too: one player gets a bye to the final.)'
+        : count + ' players in. ' + (isHost ? 'Tap Start when everyone has arrived.' : 'Waiting for the host to start…');
+    } else {
+      waitingText = count < 3
+        ? 'Share the code. Best with 3–6 players.'
+        : count + ' players in. ' + (isHost ? 'Tap Start when everyone has arrived.' : 'Waiting for the host to start…');
+    }
+
+    var startButton = '';
+    if (isHost && (state.mode === 'tournament' || state.mode === 'roundrobin')) {
+      var canStart = count >= 3;
+      startButton = '<button type="button" class="big-btn btn-primary btn-block" data-action="start-online"' +
+        (canStart ? '' : ' disabled') + '>Start the ' +
+        (state.mode === 'tournament' ? 'tournament' : 'league') + '</button>' +
+        (canStart ? '' : '<p class="muted center">The Start button wakes up when enough players have joined.</p>');
+    }
+
+    appEl.innerHTML = topBarHTML() + reconnectBannerHTML() +
+      '<div class="card">' +
+      '<h1 class="center">' + esc(info.name) + '</h1>' +
+      '<p class="center muted">' + esc(timerSummary(state)) +
+      (state.options && state.options.chess960 ? ' · Chess960 (shuffled back row)' : '') + '</p>' +
+      '<p class="center"><strong>Your game code is:</strong></p>' +
+      '<div class="code-big" aria-label="Game code ' + esc(state.code) + '">' + esc(state.code) + '</div>' +
+      '<div class="btn-row">' +
+      '<button type="button" class="big-btn btn-secondary" data-action="copy-code">Copy code</button>' +
+      '<button type="button" class="big-btn btn-primary" data-action="share-code">Share with family</button>' +
+      '</div>' +
+      '<p class="center" style="margin-top:16px">' + esc(waitingText) + '</p>' +
+      '<h3>Who is here (' + count + ')</h3>' + playersListHTML(state) +
+      startButton +
+      '<div class="btn-row"><button type="button" class="big-btn btn-ghost" data-action="leave-online">Leave this game</button></div>' +
+      '</div>';
+    window.scrollTo(0, 0);
+  }
+
+  function copyText(text, doneMessage) {
+    function fallback() {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); toast(doneMessage); }
+      catch (e) { toast('Copy did not work — the code is ' + text); }
+      document.body.removeChild(ta);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { toast(doneMessage); }, fallback);
+    } else {
+      fallback();
+    }
+  }
+
+  function shareCode() {
+    var code = S.online.code || (S.online.state && S.online.state.code) || '';
+    var text = 'Come play chess with me at the Family Chess Club! ' +
+      'Open the club, type your name, and enter code ' + code + ' under "Got a code?"';
+    if (navigator.share) {
+      navigator.share({ title: 'Family Chess Club', text: text, url: window.location.href })
+        .catch(function () { /* they closed the share sheet — fine */ });
+    } else {
+      copyText(text + ' ' + window.location.href, 'Invitation copied — paste it into a text to family.');
+    }
+  }
+
+  // How much time is left on a color's clock in an online game, right now.
+  function onlineClockMs(game, color) {
+    if (!game || !game.clocksMs) return null;
+    var ms = game.clocksMs[color];
+    if (ms == null) return null;
+    if (game.status === 'active' && game.clockRunning === color && game.clockUpdatedAt) {
+      var serverNow = Date.now() + S.online.clockOffsetMs;
+      ms -= (serverNow - game.clockUpdatedAt);
+    }
+    return Math.max(0, ms);
+  }
+
+  function paintClock(el, ms, running) {
+    if (!el) return;
+    if (ms == null) {
+      el.textContent = 'No timer';
+      el.style.fontSize = '1rem';
+      el.classList.remove('low', 'running');
+      return;
+    }
+    el.style.fontSize = '';
+    el.textContent = formatClock(ms);
+    el.classList.toggle('running', !!running);
+    el.classList.toggle('low', ms < 30000);
+  }
+
+  function updateOnlineClocks() {
+    var state = S.online.state;
+    if (!state || S.screen !== 'online') return;
+    var gameId = S.online.displayGameId;
+    var game = null;
+    (state.games || []).forEach(function (g) { if (g.id === gameId) game = g; });
+    if (!game) return;
+    ['clock-top', 'clock-bottom'].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (!el) return;
+      var color = el.dataset.clockColor;
+      paintClock(el, onlineClockMs(game, color),
+        game.status === 'active' && game.clockRunning === color);
+    });
+    // Reveal the Claim win button once the opponent has been gone 2 minutes.
+    if (S.online.opponentAwaySince &&
+        Date.now() - S.online.opponentAwaySince >= 120000 &&
+        !document.getElementById('claim-win-btn')) {
+      renderOnline();
+    }
+  }
+
+  function resultBannerHTML(state, game) {
+    var votes = state.rematchVotes || [];
+    var iVoted = votes.indexOf(S.online.playerId) !== -1;
+    var theyVoted = votes.some(function (id) { return id !== S.online.playerId; });
+    var buttons = '';
+    if (state.mode === 'duel') {
+      if (iVoted) {
+        buttons += '<button type="button" class="big-btn btn-secondary" disabled>Waiting for your opponent to agree…</button>';
+      } else {
+        buttons += '<button type="button" class="big-btn btn-primary" data-action="rematch">' +
+          (theyVoted ? 'Accept rematch!' : 'Rematch') + '</button>';
+      }
+    }
+    buttons += '<button type="button" class="big-btn btn-secondary" data-action="leave-online">Back to Home</button>';
+    var sub = '';
+    if (state.mode === 'duel' && theyVoted && !iVoted) sub = '<div class="result-sub">Your opponent wants a rematch!</div>';
+    return '<div class="result-banner" role="status">' +
+      '<div class="result-big">' + esc(resultHeadline(state, game)) + '</div>' + sub +
+      '<div class="btn-row" style="justify-content:center">' + buttons + '</div></div>';
+  }
+
+  function renderOnlineGame(state, game) {
+    var me = S.online.playerId;
+    var myColor = game.whiteId === me ? 'w' : 'b';
+    var oppColor = myColor === 'w' ? 'b' : 'w';
+    var oppId = myColor === 'w' ? game.blackId : game.whiteId;
+    var myName = playerName(state, me);
+    var oppName = playerName(state, oppId);
+    var opponent = playerById(state, oppId);
+    var position = parseFEN(game.fen) || freshState(game.chess960);
+    var finished = game.status === 'finished';
+    var waiting = game.status === 'waiting';
+    var myTurn = !finished && !waiting && game.turn === myColor;
+    S.online.displayGameId = game.id;
+
+    var banner;
+    if (finished) {
+      banner = '<div class="turn-banner">Game over</div>';
+    } else if (waiting) {
+      banner = '<div class="turn-banner">Next game: you vs ' + esc(oppName) + ' — starting soon…</div>';
+    } else if (myTurn) {
+      banner = '<div class="turn-banner your-turn">' +
+        (game.check ? 'Check! ' : '') + 'Your turn, ' + esc(myName) + '</div>';
+    } else {
+      banner = '<div class="turn-banner">' +
+        (game.check ? 'Check! ' : '') + 'Waiting for ' + esc(oppName) + '…</div>';
+    }
+
+    var notices = reconnectBannerHTML();
+    if (!finished && opponent && !opponent.connected && oppId) {
+      notices += '<div class="banner warn">' + esc(oppName) +
+        ' lost connection. Give them a moment to come back — their clock keeps running.';
+      if (S.online.opponentAwaySince && Date.now() - S.online.opponentAwaySince >= 120000) {
+        notices += '<div class="btn-row"><button type="button" class="big-btn btn-primary" ' +
+          'id="claim-win-btn" data-action="claim-forfeit" data-game="' + esc(game.id) +
+          '">Claim win</button></div>';
+      }
+      notices += '</div>';
+    }
+    if (!finished && game.drawOfferBy && game.drawOfferBy !== me) {
+      notices += '<div class="banner info"><strong>' + esc(oppName) + ' offers a draw</strong> (a tie).' +
+        '<div class="btn-row">' +
+        '<button type="button" class="big-btn btn-primary" data-action="draw-accept" data-game="' + esc(game.id) + '">Accept draw</button>' +
+        '<button type="button" class="big-btn btn-secondary" data-action="draw-decline" data-game="' + esc(game.id) + '">Keep playing</button>' +
+        '</div></div>';
+    } else if (!finished && game.drawOfferBy === me) {
+      notices += '<div class="banner info">Draw offer sent — waiting for ' + esc(oppName) + ' to answer.</div>';
+    }
+    if (state.message) {
+      notices += '<div class="banner info">' + esc(state.message) + '</div>';
+    }
+
+    var cap = position ? capturedInfo(position) : { byWhite: [], byBlack: [], diff: 0 };
+    function capturedFor(color) {
+      var list = color === 'w' ? cap.byWhite : cap.byBlack;
+      var diff = color === 'w' ? cap.diff : -cap.diff;
+      return capturedRowHTML(list, color === 'w' ? 'b' : 'w', diff);
+    }
+
+    var sidePanel =
+      '<div class="panel-card"><h3>Moves</h3>' + moveListHTML(game.moves) + '</div>' +
+      modePanelHTML(state) +
+      '<div class="panel-card"><h3>Game</h3>' +
+      '<p class="muted">Code <strong>' + esc(state.code) + '</strong> · ' + esc(timerSummary(state)) +
+      (game.chess960 ? ' · Chess960' : '') + '</p>' +
+      settingsRowHTML() +
+      (finished ? '' :
+        '<div class="btn-row">' +
+        '<button type="button" class="big-btn btn-secondary" data-action="draw-offer" data-game="' + esc(game.id) + '">Offer draw</button>' +
+        '<button type="button" class="big-btn btn-danger" data-action="resign-online" data-game="' + esc(game.id) + '">Resign</button>' +
+        '</div>') +
+      '<div class="btn-row"><button type="button" class="big-btn btn-ghost" data-action="leave-online">Leave game</button></div>' +
+      '</div>';
+
+    appEl.innerHTML = topBarHTML() + notices +
+      (finished ? resultBannerHTML(state, game) : '') +
+      gameSkeletonHTML(banner, sidePanel);
+
+    var orientation = S.orientationOverride || myColor;
+    var topColor = orientation === 'w' ? 'b' : 'w';
+    var bottomColor = orientation;
+    function barFor(color, clockId) {
+      var isMe = color === myColor;
+      var name = isMe ? myName : oppName;
+      var sub = colorWord(color) + (isMe ? ' · you' : '');
+      return playerBarHTML(name, sub, clockId, color, capturedFor(color));
+    }
+    $('#bar-top').innerHTML = barFor(topColor, 'clock-top');
+    $('#bar-bottom').innerHTML = barFor(bottomColor, 'clock-bottom');
+
+    mountBoard($('#board-slot'), $('#confirm-slot'), {
+      state: position,
+      orientation: orientation,
+      movable: myTurn ? myColor : null,
+      lastMove: game.lastMove || null,
+      hintSq: null,
+      contextKey: 'online:' + game.id + ':' + game.fen,
+      onConfirm: function (move) {
+        onlineSend({
+          type: 'move', gameId: game.id,
+          from: move.from, to: move.to,
+          promotion: move.promotion || undefined
+        });
+      }
+    });
+    bindSettingsRow(function () {
+      S.orientationOverride = (S.orientationOverride || myColor) === 'w' ? 'b' : 'w';
+      renderOnline();
+    });
+    scrollMoveList();
+    updateOnlineClocks();
+  }
+
+  function renderSpectate(state, note) {
+    var games = activeGames(state);
+    if (!games.length) games = (state.games || []).filter(function (g) { return g.status !== 'finished'; });
+    var selected = null;
+    games.forEach(function (g) { if (String(g.id) === String(S.online.spectateGameId)) selected = g; });
+    if (!selected) selected = games[0] || null;
+    S.online.displayGameId = selected ? selected.id : null;
+
+    var tabs = '';
+    if (games.length > 1) {
+      tabs = '<div class="tabs" role="group" aria-label="Choose a game to watch">' +
+        games.map(function (g) {
+          return '<button type="button" class="tab-btn' + (selected && g.id === selected.id ? ' active' : '') +
+            '" data-action="spectate-tab" data-game="' + esc(g.id) + '">' +
+            esc(g.label || (playerName(state, g.whiteId) + ' vs ' + playerName(state, g.blackId))) +
+            '</button>';
+        }).join('') + '</div>';
+    }
+
+    var banner = '<div class="turn-banner">' +
+      (selected
+        ? esc(playerName(state, selected.whiteId)) + ' vs ' + esc(playerName(state, selected.blackId)) +
+          (selected.status === 'active'
+            ? ' — ' + esc(playerName(state, selected.turn === 'w' ? selected.whiteId : selected.blackId)) + ' to move'
+            : ' — starting soon')
+        : 'Waiting for the next game…') + '</div>';
+
+    var sidePanel =
+      (selected ? '<div class="panel-card"><h3>Moves</h3>' + moveListHTML(selected.moves) + '</div>' : '') +
+      modePanelHTML(state) +
+      '<div class="panel-card"><h3>Who is here</h3>' + playersListHTML(state) +
+      '<p class="muted">Code <strong>' + esc(state.code) + '</strong> · ' + esc(timerSummary(state)) + '</p>' +
+      settingsRowHTML() +
+      '<div class="btn-row"><button type="button" class="big-btn btn-ghost" data-action="leave-online">Leave game</button></div>' +
+      '</div>';
+
+    appEl.innerHTML = topBarHTML() + reconnectBannerHTML() +
+      (note ? '<div class="banner info">' + esc(note) + '</div>' : '') +
+      (state.message ? '<div class="banner info">' + esc(state.message) + '</div>' : '') +
+      tabs + gameSkeletonHTML(banner, sidePanel);
+
+    if (selected) {
+      var position = parseFEN(selected.fen) || freshState(selected.chess960);
+      var cap = position ? capturedInfo(position) : { byWhite: [], byBlack: [], diff: 0 };
+      var orientation = S.orientationOverride || 'w';
+      var topColor = orientation === 'w' ? 'b' : 'w';
+      function barFor(color, clockId) {
+        var id = color === 'w' ? selected.whiteId : selected.blackId;
+        var list = color === 'w' ? cap.byWhite : cap.byBlack;
+        var diff = color === 'w' ? cap.diff : -cap.diff;
+        return playerBarHTML(playerName(state, id), colorWord(color), clockId, color,
+          capturedRowHTML(list, color === 'w' ? 'b' : 'w', diff));
+      }
+      $('#bar-top').innerHTML = barFor(topColor, 'clock-top');
+      $('#bar-bottom').innerHTML = barFor(orientation, 'clock-bottom');
+      mountBoard($('#board-slot'), $('#confirm-slot'), {
+        state: position,
+        orientation: orientation,
+        movable: null,
+        lastMove: selected.lastMove || null,
+        hintSq: null,
+        contextKey: 'spectate:' + selected.id + ':' + selected.fen,
+        onConfirm: function () { /* watching only */ }
+      });
+    } else {
+      $('#board-slot').innerHTML =
+        '<div class="card center"><p>The next game will appear here in a moment.</p></div>';
+    }
+    bindSettingsRow(function () {
+      S.orientationOverride = (S.orientationOverride || 'w') === 'w' ? 'b' : 'w';
+      renderOnline();
+    });
+    scrollMoveList();
+    updateOnlineClocks();
+  }
+
+  function renderOnlineFinished(state) {
+    var mine = myGames(state);
+    var lastMine = mine[mine.length - 1];
+
+    if (state.mode === 'duel' && lastMine) {
+      renderOnlineGame(state, lastMine);
+      return;
+    }
+
+    var headline = 'Game over';
+    var sub = '';
+    if (state.championId) {
+      headline = playerName(state, state.championId) + ' is the champion!';
+      sub = state.championId === S.online.playerId
+        ? 'That is you. Take a bow!' : 'Well played, everyone.';
+    } else if (lastMine) {
+      headline = resultHeadline(state, lastMine);
+    }
+
+    var votes = state.rematchVotes || [];
+    var iVoted = votes.indexOf(S.online.playerId) !== -1;
+    var rematchBtn = iVoted
+      ? '<button type="button" class="big-btn btn-secondary" disabled>Waiting for the others to agree…</button>'
+      : '<button type="button" class="big-btn btn-primary" data-action="rematch">Play again</button>';
+
+    appEl.innerHTML = topBarHTML() + reconnectBannerHTML() +
+      '<div class="result-banner" role="status">' +
+      '<div class="result-big">' + esc(headline) + '</div>' +
+      (sub ? '<div class="result-sub">' + esc(sub) + '</div>' : '') +
+      '<div class="btn-row" style="justify-content:center">' + rematchBtn +
+      '<button type="button" class="big-btn btn-secondary" data-action="leave-online">Back to Home</button>' +
+      '</div></div>' +
+      '<div style="max-width:680px;margin:0 auto">' +
+      modePanelHTML(state) +
+      '<div class="panel-card"><h3>Who played</h3>' + playersListHTML(state) + '</div>' +
+      '</div>';
+    window.scrollTo(0, 0);
+  }
+
+  /* ----------------------------------------------------------
+     6. Playing on this device: vs the computer, pass & play.
+     The computer brain is a small search (negamax + alpha-beta)
+     over material + piece-square tables, right here in app.js.
+     ---------------------------------------------------------- */
+
+  function startLocal(kind) {
+    if (!E) { toast('The chess board did not load — please refresh the page.'); return; }
+    savePassNames();
+    var o = S.options;
+    var local = {
+      kind: kind,
+      state: freshState(false),
+      names: { w: 'White', b: 'Black' },
+      playerColor: 'w',
+      difficulty: o.difficulty,
+      timerSec: o.timerSec,
+      clocksMs: o.timerSec ? { w: o.timerSec * 1000, b: o.timerSec * 1000 } : null,
+      clockRunning: 'w',
+      lastTickAt: Date.now(),
+      moves: [],
+      lastMove: null,
+      over: false,
+      headline: '',
+      thinking: false,
+      drawOfferBy: null,
+      message: '',
+      flipPass: o.flipPass,
+      token: (S.local ? S.local.token + 1 : 1)
+    };
+    if (kind === 'computer') {
+      var color = o.color === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : (o.color === 'black' ? 'b' : 'w');
+      local.playerColor = color;
+      var difficultyWord = o.difficulty.charAt(0).toUpperCase() + o.difficulty.slice(1);
+      local.names[color] = S.name || 'You';
+      local.names[color === 'w' ? 'b' : 'w'] = 'Computer (' + difficultyWord + ')';
+    } else {
+      local.names.w = o.passWhite || 'White';
+      local.names.b = o.passBlack || 'Black';
+    }
+    S.local = local;
+    S.screen = 'local';
+    S.orientationOverride = null;
+    clearBoardTaps();
+    boardUI.contextKey = null;
+    renderLocal();
+    maybeComputerMove();
+  }
+
+  function settleLocalClock() {
+    var local = S.local;
+    if (!local || !local.clocksMs || local.over || !local.clockRunning) return;
+    var now = Date.now();
+    var elapsed = now - local.lastTickAt;
+    local.lastTickAt = now;
+    if (elapsed > 0) {
+      local.clocksMs[local.clockRunning] = Math.max(0, local.clocksMs[local.clockRunning] - elapsed);
+    }
+    if (local.clocksMs[local.clockRunning] <= 0) {
+      var winnerColor = local.clockRunning === 'w' ? 'b' : 'w';
+      finishLocal("Time's up — " + local.names[winnerColor] + ' wins');
+    }
+  }
+
+  function finishLocal(headline) {
+    var local = S.local;
+    if (!local || local.over) return;
+    local.over = true;
+    local.headline = headline;
+    local.thinking = false;
+    local.drawOfferBy = null;
+    renderLocal();
+  }
+
+  // After a move, did the game just end? Returns true if so.
+  function localGameEnded(moverColor) {
+    var local = S.local;
+    var status = gameStatus(local.state);
+    if (status.checkmate) {
+      finishLocal('Checkmate! ' + local.names[moverColor] + ' wins');
+      return true;
+    }
+    if (status.stalemate) { finishLocal('Draw by stalemate'); return true; }
+    if (status.draw || status.over) {
+      var reason = reasonWords(status.reason);
+      if (reason === 'repetition') finishLocal('Draw — the same position kept repeating');
+      else if (reason === 'insufficient') finishLocal('Draw — not enough pieces left to checkmate');
+      else if (reason === 'fifty') finishLocal('Draw — 50 moves with no capture or pawn move');
+      else finishLocal("It's a draw");
+      return true;
+    }
+    return false;
+  }
+
+  function applyLocalMove(move) {
+    var local = S.local;
+    if (!local || local.over) return;
+    settleLocalClock();
+    if (local.over) return;
+    var moverColor = local.state.turn;
+    local.moves.push(moveSAN(local.state, move));
+    local.state = applyMove(local.state, move);
+    local.lastMove = { from: move.from, to: move.to };
+    local.drawOfferBy = null;
+    local.message = '';
+    if (localGameEnded(moverColor)) return;
+    local.clockRunning = local.state.turn;
+    local.lastTickAt = Date.now();
+    renderLocal();
+    maybeComputerMove();
+  }
+
+  function maybeComputerMove() {
+    var local = S.local;
+    if (!local || local.kind !== 'computer' || local.over) return;
+    if (local.state.turn === local.playerColor) return;
+    local.thinking = true;
+    renderLocal();
+    var token = local.token;
+    setTimeout(function () {
+      if (!S.local || S.local.token !== token || S.local.over) return;
+      var move = chooseComputerMove(S.local.state, S.local.difficulty);
+      S.local.thinking = false;
+      if (move) applyLocalMove(move);
+      else renderLocal();
+    }, 450 + Math.random() * 450);
+  }
+
+  function updateLocalClocks() {
+    var local = S.local;
+    if (!local || S.screen !== 'local') return;
+    settleLocalClock();
+    if (!S.local || S.screen !== 'local') return; // flag fall re-rendered
+    ['clock-top', 'clock-bottom'].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (!el) return;
+      var color = el.dataset.clockColor;
+      paintClock(el, local.clocksMs ? local.clocksMs[color] : null,
+        !local.over && local.clockRunning === color);
+    });
+  }
+
+  function renderLocal() {
+    var local = S.local;
+    if (!local) { renderHome(); return; }
+    S.screen = 'local';
+    var state = local.state;
+    var status = gameStatus(state);
+
+    var orientation;
+    if (S.orientationOverride) orientation = S.orientationOverride;
+    else if (local.kind === 'pass' && local.flipPass) orientation = state.turn;
+    else if (local.kind === 'computer') orientation = local.playerColor;
+    else orientation = 'w';
+    var topColor = orientation === 'w' ? 'b' : 'w';
+
+    var banner;
+    if (local.over) {
+      banner = '<div class="turn-banner">Game over</div>';
+    } else if (local.thinking) {
+      banner = '<div class="turn-banner">Computer is thinking…</div>';
+    } else if (local.kind === 'computer') {
+      banner = state.turn === local.playerColor
+        ? '<div class="turn-banner your-turn">' + (status.check ? 'Check! ' : '') +
+          'Your turn, ' + esc(local.names[local.playerColor]) + '</div>'
+        : '<div class="turn-banner">Waiting for the computer…</div>';
+    } else {
+      banner = '<div class="turn-banner your-turn">' + (status.check ? 'Check! ' : '') +
+        colorWord(state.turn) + ' to move — ' + esc(local.names[state.turn]) + '</div>';
+    }
+
+    var notices = '';
+    if (local.message) notices += '<div class="banner info">' + esc(local.message) + '</div>';
+    if (!local.over && local.kind === 'pass' && local.drawOfferBy) {
+      var otherColor = local.drawOfferBy === 'w' ? 'b' : 'w';
+      notices += '<div class="banner info"><strong>' + esc(local.names[local.drawOfferBy]) +
+        ' offers a draw</strong> (a tie). ' + esc(local.names[otherColor]) + ', what do you say?' +
+        '<div class="btn-row">' +
+        '<button type="button" class="big-btn btn-primary" data-action="local-draw-accept">Accept draw</button>' +
+        '<button type="button" class="big-btn btn-secondary" data-action="local-draw-decline">Keep playing</button>' +
+        '</div></div>';
+    }
+
+    var resultBanner = '';
+    if (local.over) {
+      resultBanner = '<div class="result-banner" role="status">' +
+        '<div class="result-big">' + esc(local.headline) + '</div>' +
+        '<div class="btn-row" style="justify-content:center">' +
+        '<button type="button" class="big-btn btn-primary" data-action="local-play-again">Play again</button>' +
+        (local.kind === 'computer'
+          ? '<button type="button" class="big-btn btn-secondary" data-action="local-rematch-swap">Rematch — swap colors</button>'
+          : '') +
+        '<button type="button" class="big-btn btn-secondary" data-action="go-home">Back to Home</button>' +
+        '</div></div>';
+    }
+
+    var cap = capturedInfo(state);
+    function barFor(color, clockId) {
+      var list = color === 'w' ? cap.byWhite : cap.byBlack;
+      var diff = color === 'w' ? cap.diff : -cap.diff;
+      var sub = colorWord(color);
+      if (local.kind === 'computer' && color === local.playerColor) sub += ' · you';
+      return playerBarHTML(local.names[color], sub, clockId, color,
+        capturedRowHTML(list, color === 'w' ? 'b' : 'w', diff));
+    }
+
+    var extraSettings = local.kind === 'pass'
+      ? '<label class="check-row"><input type="checkbox" id="flip-pass-toggle"' +
+        (local.flipPass ? ' checked' : '') + '> Flip board each turn</label>'
+      : '';
+
+    var sidePanel =
+      '<div class="panel-card"><h3>Moves</h3>' + moveListHTML(local.moves) + '</div>' +
+      '<div class="panel-card"><h3>Game</h3>' +
+      '<p class="muted">' + (local.kind === 'computer'
+        ? 'Playing the computer · ' + esc(local.difficulty)
+        : 'Pass &amp; play on this device') +
+      ' · ' + (local.timerSec ? (local.timerSec / 60) + ' minutes each' : 'No timer') + '</p>' +
+      settingsRowHTML(extraSettings) +
+      (local.over ? '' :
+        '<div class="btn-row">' +
+        '<button type="button" class="big-btn btn-secondary" data-action="local-draw-offer">Offer draw</button>' +
+        '<button type="button" class="big-btn btn-danger" data-action="local-resign">Resign</button>' +
+        '</div>') +
+      '</div>';
+
+    appEl.innerHTML = topBarHTML() + notices + resultBanner +
+      gameSkeletonHTML(banner, sidePanel);
+    $('#bar-top').innerHTML = barFor(topColor, 'clock-top');
+    $('#bar-bottom').innerHTML = barFor(orientation, 'clock-bottom');
+
+    var movable = null;
+    if (!local.over && !local.thinking && !local.drawOfferBy) {
+      movable = local.kind === 'pass' ? 'both'
+        : (state.turn === local.playerColor ? local.playerColor : null);
+    }
+    mountBoard($('#board-slot'), $('#confirm-slot'), {
+      state: state,
+      orientation: orientation,
+      movable: movable,
+      lastMove: local.lastMove,
+      hintSq: null,
+      contextKey: 'local:' + local.token + ':' + local.moves.length + ':' + state.turn,
+      onConfirm: function (move) { applyLocalMove(move); }
+    });
+    bindSettingsRow(function () {
+      S.orientationOverride = orientation === 'w' ? 'b' : 'w';
+      renderLocal();
+    });
+    var flipToggle = $('#flip-pass-toggle');
+    if (flipToggle) flipToggle.addEventListener('change', function () {
+      local.flipPass = flipToggle.checked;
+      S.options.flipPass = flipToggle.checked;
+      S.orientationOverride = null;
+      renderLocal();
+    });
+    scrollMoveList();
+    updateLocalClocks();
+  }
+
+  /* ----- The computer brain ----- */
+
+  // Piece-square tables (from White's point of view, a8 first).
+  // They nudge pieces toward good squares: pawns forward, knights central…
+  var PST = {
+    p: [0,0,0,0,0,0,0,0, 50,50,50,50,50,50,50,50, 10,10,20,30,30,20,10,10,
+        5,5,10,25,25,10,5,5, 0,0,0,20,20,0,0,0, 5,-5,-10,0,0,-10,-5,5,
+        5,10,10,-20,-20,10,10,5, 0,0,0,0,0,0,0,0],
+    n: [-50,-40,-30,-30,-30,-30,-40,-50, -40,-20,0,0,0,0,-20,-40,
+        -30,0,10,15,15,10,0,-30, -30,5,15,20,20,15,5,-30,
+        -30,0,15,20,20,15,0,-30, -30,5,10,15,15,10,5,-30,
+        -40,-20,0,5,5,0,-20,-40, -50,-40,-30,-30,-30,-30,-40,-50],
+    b: [-20,-10,-10,-10,-10,-10,-10,-20, -10,0,0,0,0,0,0,-10,
+        -10,0,5,10,10,5,0,-10, -10,5,5,10,10,5,5,-10,
+        -10,0,10,10,10,10,0,-10, -10,10,10,10,10,10,10,-10,
+        -10,5,0,0,0,0,5,-10, -20,-10,-10,-10,-10,-10,-10,-20],
+    r: [0,0,0,0,0,0,0,0, 5,10,10,10,10,10,10,5, -5,0,0,0,0,0,0,-5,
+        -5,0,0,0,0,0,0,-5, -5,0,0,0,0,0,0,-5, -5,0,0,0,0,0,0,-5,
+        -5,0,0,0,0,0,0,-5, 0,0,0,5,5,0,0,0],
+    q: [-20,-10,-10,-5,-5,-10,-10,-20, -10,0,0,0,0,0,0,-10,
+        -10,0,5,5,5,5,0,-10, -5,0,5,5,5,5,0,-5, 0,0,5,5,5,5,0,-5,
+        -10,5,5,5,5,5,0,-10, -10,0,5,0,0,0,0,-10, -20,-10,-10,-5,-5,-10,-10,-20],
+    k: [-30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30,
+        -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30,
+        -20,-30,-30,-40,-40,-30,-30,-20, -10,-20,-20,-20,-20,-20,-20,-10,
+        20,20,0,0,0,0,20,20, 20,30,10,0,0,10,30,20]
+  };
+
+  function evaluate(state) { // positive = good for White, in centipawns
+    var score = 0;
+    for (var sq = 0; sq < 64; sq++) {
+      var piece = state.board[sq];
+      if (!piece) continue;
+      var kind = piece.toLowerCase();
+      var file = sq % 8, rank = Math.floor(sq / 8);
+      var table = PST[kind];
+      if (pieceColor(piece) === 'w') {
+        score += PIECE_VALUES[kind] * 100 + (table ? table[(7 - rank) * 8 + file] : 0);
+      } else {
+        score -= PIECE_VALUES[kind] * 100 + (table ? table[rank * 8 + file] : 0);
+      }
+    }
+    return score;
+  }
+
+  function orderedMoves(state, moves) {
+    return moves.slice().sort(function (a, b) {
+      function captureScore(m) {
+        var victim = state.board[m.to];
+        if (!victim && !m.ep) return m.promotion ? 900 : 0;
+        var victimValue = m.ep ? 100 : PIECE_VALUES[victim.toLowerCase()] * 100;
+        var attacker = state.board[m.from];
+        var attackerValue = attacker ? PIECE_VALUES[attacker.toLowerCase()] * 10 : 0;
+        return victimValue - attackerValue + (m.promotion ? 900 : 0);
+      }
+      return captureScore(b) - captureScore(a);
+    });
+  }
+
+  function negamax(state, depth, alpha, beta, ply) {
+    var moves = legalMoves(state);
+    if (!moves.length) {
+      return gameStatus(state).check ? -100000 + ply : 0; // checkmate or stalemate
+    }
+    if (state.halfmove >= 100) return 0;
+    if (depth === 0) {
+      return (state.turn === 'w' ? 1 : -1) * evaluate(state);
+    }
+    var best = -Infinity;
+    var ordered = orderedMoves(state, moves);
+    for (var i = 0; i < ordered.length; i++) {
+      var score = -negamax(applyMove(state, ordered[i]), depth - 1, -beta, -alpha, ply + 1);
+      if (score > best) best = score;
+      if (best > alpha) alpha = best;
+      if (alpha >= beta) break;
+    }
+    return best;
+  }
+
+  function chooseComputerMove(state, difficulty) {
+    var moves = legalMoves(state);
+    if (!moves.length) return null;
+    var depth = difficulty === 'hard' ? 3 : difficulty === 'medium' ? 2 : 1;
+    var noise = difficulty === 'hard' ? 0 : difficulty === 'medium' ? 30 : 160;
+
+    // Easy sometimes just grabs a random move — everybody blunders while learning.
+    if (difficulty === 'easy' && Math.random() < 0.3) {
+      return moves[Math.floor(Math.random() * moves.length)];
+    }
+    var best = null, bestScore = -Infinity;
+    var ordered = orderedMoves(state, moves);
+    for (var i = 0; i < ordered.length; i++) {
+      var score = -negamax(applyMove(state, ordered[i]), depth - 1, -Infinity, Infinity, 1);
+      score += Math.random() * noise;
+      if (score > bestScore) { bestScore = score; best = ordered[i]; }
+    }
+    return best;
+  }
+
+  /* ----------------------------------------------------------
+     7. Puzzle Rush — 3 minutes, find checkmate as fast as you can.
+     We work out the right moves ourselves with the engine:
+     a move is correct if it mates now, or (mate in 2) if every
+     reply still lets you mate on the next move.
+     ---------------------------------------------------------- */
+
+  function isMatingMove(state, move) {
+    var after = applyMove(state, move);
+    return legalMoves(after).length === 0 && gameStatus(after).check;
+  }
+
+  function matingMoves(state) {
+    return legalMoves(state).filter(function (m) { return isMatingMove(state, m); });
+  }
+
+  function correctPuzzleMoves(state, mateIn) {
+    return legalMoves(state).filter(function (move) {
+      if (isMatingMove(state, move)) return true;
+      if (mateIn < 2) return false;
+      var after = applyMove(state, move);
+      var replies = legalMoves(after);
+      if (!replies.length) return false; // stalemate is not mate
+      return replies.every(function (reply) {
+        return matingMoves(applyMove(after, reply)).length > 0;
+      });
+    });
+  }
+
+  function sameMove(a, b) {
+    return a.from === b.from && a.to === b.to &&
+      String(a.promotion || '').toLowerCase() === String(b.promotion || '').toLowerCase();
+  }
+
+  function startPuzzle() {
+    if (!E) { toast('The chess board did not load — please refresh the page.'); return; }
+    var puzzles = window.PUZZLES;
+    if (!puzzles || !puzzles.length) {
+      toast('No puzzles loaded yet — try another way to play.');
+      return;
+    }
+    S.puzzle = {
+      list: shuffle(puzzles),
+      idx: 0,
+      score: 0,
+      attempted: 0,
+      deadline: Date.now() + 180000,
+      over: false,
+      busy: false,
+      state: null,
+      current: null,
+      playerColor: 'w',
+      movesRemaining: 1,
+      message: '',
+      messageKind: '',
+      hintText: '',
+      hintSq: null,
+      correctCache: null,
+      token: (S.puzzle ? S.puzzle.token + 1 : 1)
+    };
+    S.screen = 'puzzle';
+    S.orientationOverride = null;
+    clearBoardTaps();
+    boardUI.contextKey = null;
+    loadPuzzle();
+    renderPuzzle();
+  }
+
+  function loadPuzzle() {
+    var pz = S.puzzle;
+    var guard = 0;
+    while (guard < pz.list.length + 1) {
+      guard++;
+      if (pz.idx >= pz.list.length) {
+        pz.list = shuffle(pz.list);
+        pz.idx = 0;
+      }
+      var puzzle = pz.list[pz.idx];
+      var state = puzzle && parseFEN(puzzle.fen);
+      if (state) {
+        pz.current = puzzle;
+        pz.state = state;
+        pz.playerColor = state.turn;
+        pz.movesRemaining = puzzle.mateIn === 2 ? 2 : 1;
+        pz.hintText = '';
+        pz.hintSq = null;
+        pz.correctCache = null;
+        pz.busy = false;
+        pz.message = (puzzle.title ? puzzle.title + ' — ' : '') +
+          colorWord(pz.playerColor) + ' to move, checkmate in ' + pz.movesRemaining + '.';
+        pz.messageKind = '';
+        return;
+      }
+      pz.idx++; // skip a broken puzzle rather than getting stuck
+    }
+    pz.message = 'No puzzles could be loaded.';
+  }
+
+  function puzzleCorrectMoves() {
+    var pz = S.puzzle;
+    var key = pz.idx + ':' + pz.movesRemaining + ':' +
+      (E.toFEN ? safeToFEN(pz.state) : pz.score);
+    if (pz.correctCache && pz.correctCache.key === key) return pz.correctCache.moves;
+    var moves = correctPuzzleMoves(pz.state, pz.movesRemaining);
+    pz.correctCache = { key: key, moves: moves };
+    return moves;
+  }
+
+  function safeToFEN(state) {
+    try { return E.toFEN(state); } catch (e) { return ''; }
+  }
+
+  function nextPuzzle() {
+    var pz = S.puzzle;
+    pz.idx++;
+    loadPuzzle();
+    clearBoardTaps();
+    renderPuzzle();
+  }
+
+  function onPuzzleConfirm(move) {
+    var pz = S.puzzle;
+    if (!pz || pz.over || pz.busy) return;
+    if (Date.now() >= pz.deadline) { endPuzzle(); return; }
+
+    var correct = puzzleCorrectMoves().some(function (m) { return sameMove(m, move); });
+    if (!correct) {
+      pz.message = 'Not quite — try again. The clock is still ticking!';
+      pz.messageKind = 'bad';
+      renderPuzzle();
+      shakeBoard();
+      return;
+    }
+
+    var token = pz.token;
+    if (isMatingMove(pz.state, move)) {
+      pz.state = applyMove(pz.state, move);
+      pz.score++;
+      pz.attempted++;
+      pz.busy = true;
+      pz.hintSq = null;
+      pz.message = 'Checkmate! Nicely done.';
+      pz.messageKind = 'good';
+      renderPuzzle();
+      setTimeout(function () {
+        if (!S.puzzle || S.puzzle.token !== token || S.puzzle.over) return;
+        if (Date.now() >= S.puzzle.deadline) { endPuzzle(); return; }
+        nextPuzzle();
+      }, 950);
+      return;
+    }
+
+    // Correct first move of a mate-in-2: play it, then the opponent
+    // replies with the move that makes the mate hardest to find.
+    pz.state = applyMove(pz.state, move);
+    pz.busy = true;
+    pz.hintSq = null;
+    pz.hintText = '';
+    pz.message = 'Good move! Now finish it — checkmate in 1.';
+    pz.messageKind = 'good';
+    renderPuzzle();
+    setTimeout(function () {
+      if (!S.puzzle || S.puzzle.token !== token || S.puzzle.over) return;
+      var replies = legalMoves(S.puzzle.state);
+      var bestReply = null, fewestMates = Infinity;
+      shuffle(replies).forEach(function (reply) {
+        var mates = matingMoves(applyMove(S.puzzle.state, reply)).length;
+        if (mates < fewestMates) { fewestMates = mates; bestReply = reply; }
+      });
+      if (bestReply) S.puzzle.state = applyMove(S.puzzle.state, bestReply);
+      S.puzzle.movesRemaining = 1;
+      S.puzzle.correctCache = null;
+      S.puzzle.busy = false;
+      clearBoardTaps();
+      renderPuzzle();
+    }, 650);
+  }
+
+  function puzzleHint() {
+    var pz = S.puzzle;
+    if (!pz || pz.over || pz.busy) return;
+    var correct = puzzleCorrectMoves();
+    if (correct.length) pz.hintSq = correct[0].from;
+    pz.hintText = (pz.current && pz.current.hint) ||
+      'Look at the highlighted piece — it starts the winning move.';
+    renderPuzzle();
+  }
+
+  function endPuzzle() {
+    var pz = S.puzzle;
+    if (!pz || pz.over) return;
+    pz.over = true;
+    pz.busy = false;
+    clearBoardTaps();
+    S.screen = 'puzzle-done';
+    var accuracy = pz.attempted
+      ? Math.round((pz.score / pz.attempted) * 100) + '% of puzzles finished'
+      : 'No puzzles finished this time — the next run is yours.';
+    appEl.innerHTML = topBarHTML() +
+      '<div class="result-banner" role="status">' +
+      '<div class="result-big">Time! You solved ' + pz.score +
+      (pz.score === 1 ? ' puzzle' : ' puzzles') + '</div>' +
+      '<div class="result-sub">' + esc(accuracy) + '</div>' +
+      '<div class="btn-row" style="justify-content:center">' +
+      '<button type="button" class="big-btn btn-primary" data-action="start-puzzle">Play again</button>' +
+      '<button type="button" class="big-btn btn-secondary" data-action="go-home">Back to Home</button>' +
+      '</div></div>';
+    window.scrollTo(0, 0);
+  }
+
+  function updatePuzzleClock() {
+    var pz = S.puzzle;
+    if (!pz || S.screen !== 'puzzle') return;
+    var remaining = pz.deadline - Date.now();
+    var el = document.getElementById('puzzle-clock');
+    if (el) paintClock(el, Math.max(0, remaining), true);
+    if (remaining <= 0) endPuzzle();
+  }
+
+  function renderPuzzle() {
+    var pz = S.puzzle;
+    if (!pz) { renderHome(); return; }
+    S.screen = 'puzzle';
+    var orientation = S.orientationOverride || pz.playerColor;
+
+    var sidePanel =
+      '<div class="panel-card"><h3>' + esc((pz.current && pz.current.title) || 'Find checkmate') + '</h3>' +
+      '<p>You are <strong>' + colorWord(pz.playerColor) + '</strong>. ' +
+      'Checkmate in ' + pz.movesRemaining + (pz.movesRemaining === 1 ? ' move' : ' moves') + '.</p>' +
+      (pz.hintText ? '<p><strong>Hint:</strong> ' + esc(pz.hintText) + '</p>' : '') +
+      '<div class="btn-row">' +
+      '<button type="button" class="big-btn btn-secondary" data-action="puzzle-hint">Hint</button>' +
+      '<button type="button" class="big-btn btn-secondary" data-action="puzzle-skip">Skip puzzle</button>' +
+      '</div>' +
+      settingsRowHTML() +
+      '<div class="btn-row"><button type="button" class="big-btn btn-ghost" data-action="go-home">Quit Puzzle Rush</button></div>' +
+      '</div>';
+
+    appEl.innerHTML = topBarHTML() +
+      '<div class="game-layout"><div class="board-col">' +
+      '<div class="puzzle-head">' +
+      '<div class="score-big">Solved: ' + pz.score + '</div>' +
+      '<div class="clock running" id="puzzle-clock" aria-label="Time left">3:00</div>' +
+      '</div>' +
+      '<div class="puzzle-message ' + pz.messageKind + '" role="status">' + esc(pz.message) + '</div>' +
+      '<div id="board-slot"></div>' +
+      '<div id="confirm-slot" class="confirm-slot"></div>' +
+      '</div><div class="side-panel">' + sidePanel + '</div></div>';
+
+    mountBoard($('#board-slot'), $('#confirm-slot'), {
+      state: pz.state,
+      orientation: orientation,
+      movable: pz.busy || pz.over ? null : pz.playerColor,
+      lastMove: null,
+      hintSq: pz.hintSq,
+      contextKey: 'puzzle:' + pz.token + ':' + pz.idx + ':' + safeToFEN(pz.state),
+      onConfirm: onPuzzleConfirm
+    });
+    bindSettingsRow(function () {
+      S.orientationOverride = orientation === 'w' ? 'b' : 'w';
+      renderPuzzle();
+    });
+    updatePuzzleClock();
+  }
+
+  /* ----------------------------------------------------------
+     8. Buttons (one listener for the whole page) + start-up
+     ---------------------------------------------------------- */
+
+  function goHome() {
+    if (S.screen === 'online') {
+      var state = S.online.state;
+      if (state && state.phase !== 'finished') {
+        confirmDialog('Leave this game?',
+          'You can rejoin later with the code ' + (state.code || '') +
+          ' if the game is still going.',
+          'Yes, leave', function () { leaveOnline(); });
+      } else if (state) {
+        leaveOnline();
+      } else {
+        leaveOnline(false); // still connecting: keep any saved seat
+      }
+      return;
+    }
+    if (S.screen === 'local' && S.local && !S.local.over && S.local.moves.length) {
+      confirmDialog('Leave this game?', 'The game on this device will be lost.',
+        'Yes, leave', function () { S.local = null; renderHome(); });
+      return;
+    }
+    if (S.screen === 'puzzle' && S.puzzle && !S.puzzle.over) {
+      confirmDialog('Quit Puzzle Rush?', 'Your score for this run will be lost.',
+        'Yes, quit', function () {
+          S.puzzle.token++;
+          S.puzzle.over = true;
+          renderHome();
+        });
+      return;
+    }
+    S.local = null;
+    renderHome();
+  }
+
+  document.addEventListener('click', function (ev) {
+    var btn = ev.target.closest ? ev.target.closest('[data-action]') : null;
+    if (!btn || btn.disabled) return;
+    var action = btn.dataset.action;
+
+    switch (action) {
+      case 'go-home':
+        goHome();
+        break;
+
+      case 'choose-mode': {
+        readNameInput();
+        var mode = btn.dataset.mode;
+        if (mode === 'howto') renderHowTo();
+        else if (['duel', 'koth', 'tournament', 'roundrobin'].indexOf(mode) !== -1) {
+          if (requireName()) renderOptions(mode);
+        } else {
+          renderOptions(mode);
+        }
+        break;
+      }
+
+      case 'join':
+        joinWithCode();
+        break;
+
+      case 'rejoin':
+        rejoinSaved();
+        break;
+
+      case 'forget-session':
+        store('fc-session', null);
+        renderHome();
+        toast('Forgotten. You can still join with a code any time.');
+        break;
+
+      case 'start-from-options': {
+        var startMode = S.options.mode;
+        if (startMode === 'computer' || startMode === 'pass') startLocal(startMode);
+        else createOnlineGame();
+        break;
+      }
+
+      case 'start-puzzle':
+        startPuzzle();
+        break;
+
+      case 'copy-code':
+        copyText(S.online.code || '', 'Code copied — send it to family.');
+        break;
+
+      case 'share-code':
+        shareCode();
+        break;
+
+      case 'start-online':
+        onlineSend({ type: 'start' });
+        break;
+
+      case 'leave-online': {
+        var st = S.online.state;
+        if (st && st.phase === 'playing' && myActiveGame(st)) {
+          confirmDialog('Leave this game?',
+            'Your opponent will be told you left. You can rejoin with code ' + st.code + ' if it is still going.',
+            'Yes, leave', function () { leaveOnline(); });
+        } else {
+          leaveOnline();
+        }
+        break;
+      }
+
+      case 'rematch':
+        if (onlineSend({ type: 'rematch' })) {
+          toast('Rematch requested — waiting for the others to agree.');
+        }
+        break;
+
+      case 'resign-online': {
+        var resignGameId = resolveGameId(btn.dataset.game);
+        confirmDialog('Resign this game?',
+          'Resigning means you give up and your opponent wins. There is no undo.',
+          'Yes, I resign', function () {
+            onlineSend({ type: 'resign', gameId: resignGameId });
+          });
+        break;
+      }
+
+      case 'draw-offer':
+        if (onlineSend({ type: 'drawOffer', gameId: resolveGameId(btn.dataset.game) })) {
+          toast('Draw offer sent.');
+        }
+        break;
+
+      case 'draw-accept':
+        onlineSend({ type: 'drawAccept', gameId: resolveGameId(btn.dataset.game) });
+        break;
+
+      case 'draw-decline':
+        onlineSend({ type: 'drawDecline', gameId: resolveGameId(btn.dataset.game) });
+        break;
+
+      case 'claim-forfeit': {
+        var claimGameId = resolveGameId(btn.dataset.game);
+        confirmDialog('Claim the win?',
+          'Your opponent has been disconnected for over two minutes. Claiming ends the game as your win.',
+          'Claim win', function () {
+            onlineSend({ type: 'claimForfeit', gameId: claimGameId });
+          });
+        break;
+      }
+
+      case 'spectate-tab':
+        S.online.spectateGameId = btn.dataset.game;
+        renderOnline();
+        break;
+
+      case 'local-resign': {
+        if (!S.local || S.local.over) break;
+        var resignColor = S.local.kind === 'computer'
+          ? S.local.playerColor : S.local.state.turn;
+        var winnerColor = resignColor === 'w' ? 'b' : 'w';
+        confirmDialog('Resign this game?',
+          S.local.names[resignColor] + ' gives up, and ' +
+          S.local.names[winnerColor] + ' wins. There is no undo.',
+          'Yes, resign', function () {
+            if (S.local) {
+              finishLocal(S.local.names[winnerColor] + ' wins — ' +
+                S.local.names[resignColor] + ' resigned');
+            }
+          });
+        break;
+      }
+
+      case 'local-draw-offer': {
+        if (!S.local || S.local.over) break;
+        if (S.local.kind === 'pass') {
+          S.local.drawOfferBy = S.local.state.turn;
+          renderLocal();
+        } else {
+          var computerColor = S.local.playerColor === 'w' ? 'b' : 'w';
+          var evalForComputer = (computerColor === 'w' ? 1 : -1) * evaluate(S.local.state);
+          if (evalForComputer <= 60) {
+            finishLocal('Draw — the computer accepted your offer');
+          } else {
+            S.local.message = 'The computer shakes its head — it likes its position. Keep playing!';
+            renderLocal();
+          }
+        }
+        break;
+      }
+
+      case 'local-draw-accept':
+        finishLocal('Draw — both players agreed');
+        break;
+
+      case 'local-draw-decline':
+        if (S.local) {
+          S.local.drawOfferBy = null;
+          S.local.message = 'Draw declined — play on!';
+          renderLocal();
+        }
+        break;
+
+      case 'local-play-again':
+      case 'local-rematch-swap': {
+        if (!S.local) break;
+        var kind = S.local.kind;
+        S.options.difficulty = S.local.difficulty;
+        S.options.timerSec = S.local.timerSec;
+        if (kind === 'computer') {
+          var nextColor = action === 'local-rematch-swap'
+            ? (S.local.playerColor === 'w' ? 'b' : 'w')
+            : S.local.playerColor;
+          S.options.color = nextColor === 'w' ? 'white' : 'black';
+        } else {
+          S.options.passWhite = S.local.names.w;
+          S.options.passBlack = S.local.names.b;
+          S.options.flipPass = S.local.flipPass;
+        }
+        startLocal(kind);
+        break;
+      }
+
+      case 'puzzle-hint':
+        puzzleHint();
+        break;
+
+      case 'puzzle-skip':
+        if (S.puzzle && !S.puzzle.over && !S.puzzle.busy) {
+          S.puzzle.attempted++;
+          nextPuzzle();
+        }
+        break;
+
+      default:
+        break; // 'flip-board' is wired up where the board is drawn
+    }
+  });
+
+  // One gentle heartbeat for all the clocks (online, local, puzzles).
+  setInterval(function () {
+    // If the first connection never completes (server still waking,
+    // or it accepted the socket but never answered), say so after ~90s
+    // instead of spinning forever.
+    var o = S.online;
+    if (S.screen === 'online' && o.wantConnected && !o.joined &&
+        !o.connectFailedShown && o.connectDeadline &&
+        Date.now() > o.connectDeadline) {
+      o.connectFailedShown = true;
+      if (o.ws) { try { o.ws.close(); } catch (e) { /* ignore */ } }
+      showConnectFailed();
+    }
+    updateOnlineClocks();
+    updateLocalClocks();
+    updatePuzzleClock();
+  }, 250);
+
+  renderHome();
+})();
