@@ -4,6 +4,7 @@ const http = require('http');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const chess = require('./chess.js');
+const db = require('./db.js');
 
 const PORT = process.env.PORT || 10000;
 const GRACE_MS = (() => {
@@ -338,6 +339,25 @@ function finishGame(room, game, result, reason) {
     : result === '0-1' ? game.blackId : null;
   recordStats(room, game);
   progressMode(room, game);
+  // Central record book (no-op unless DATABASE_URL is set).
+  if (db.enabled()) {
+    const white = room.players.get(game.whiteId);
+    const black = room.players.get(game.blackId);
+    const winner = game.winnerId ? room.players.get(game.winnerId) : null;
+    db.recordGame({
+      gameUid: room.code + ':' + game.id,
+      roomCode: room.code,
+      mode: room.mode,
+      whiteDevice: white ? white.deviceId : null,
+      blackDevice: black ? black.deviceId : null,
+      whiteName: white ? white.name : 'White',
+      blackName: black ? black.name : 'Black',
+      winnerDevice: winner ? winner.deviceId : null,
+      result,
+      reason: game.reason,
+      moves: game.moves,
+    }).catch(() => { /* record book must never break a game */ });
+  }
 }
 
 function flagFall(room, game) {
@@ -908,14 +928,53 @@ function handleLeave(socket, room, player) {
 
 // ------------------------------------------------------------ transport
 
-const httpServer = http.createServer((req, res) => {
-  if (req.method === 'GET' && (req.url === '/' || req.url === '/health')) {
+function sendJson(res, status, obj) {
+  res.writeHead(status, {
+    'Content-Type': 'application/json',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+  });
+  res.end(JSON.stringify(obj));
+}
+
+const httpServer = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  if (req.method === 'OPTIONS') return sendJson(res, 204, {});
+  if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/health')) {
     res.writeHead(200, { 'Content-Type': 'text/plain' });
-    res.end('ok');
-  } else {
-    res.writeHead(404, { 'Content-Type': 'text/plain' });
-    res.end('not found');
+    return res.end('ok');
   }
+  try {
+    if (req.method === 'GET' && url.pathname === '/api/profile') {
+      const deviceId = sanitizeDeviceId(url.searchParams.get('device') || '');
+      const name = sanitizeName(url.searchParams.get('name') || 'Player');
+      if (!db.enabled()) return sendJson(res, 200, { central: false });
+      const profile = await db.profileFor(deviceId, name);
+      if (!profile) return sendJson(res, 200, { central: false });
+      return sendJson(res, 200, { central: true, ...profile });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/claim') {
+      let body = '';
+      req.on('data', (chunk) => { body += chunk; if (body.length > 4096) req.destroy(); });
+      req.on('end', async () => {
+        try {
+          const msg = JSON.parse(body || '{}');
+          const deviceId = sanitizeDeviceId(msg.deviceId || '');
+          const result = await db.claimProfile(msg.code, deviceId, sanitizeName(msg.name || 'Player'));
+          sendJson(res, result.ok ? 200 : 400, result);
+        } catch (_) {
+          sendJson(res, 400, { ok: false, error: 'bad request' });
+        }
+      });
+      return;
+    }
+  } catch (err) {
+    console.error('api error:', err.message);
+    return sendJson(res, 500, { error: 'server error' });
+  }
+  res.writeHead(404, { 'Content-Type': 'text/plain' });
+  res.end('not found');
 });
 
 const wss = new WebSocketServer({ server: httpServer, maxPayload: 64 * 1024 });

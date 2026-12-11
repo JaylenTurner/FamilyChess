@@ -795,3 +795,8 @@ table.standings tr.me td { background: var(--green-soft); font-weight: 800; }
 .standings-table { width: 100%; border-collapse: collapse; margin: 8px 0 16px; }
 .standings-table th, .standings-table td { padding: 8px 6px; text-align: center; border-bottom: 1px solid var(--border, #ddd); }
 .standings-table th:first-child, .standings-table td:first-child { text-align: left; }
+.profile-code-box { margin-top: 18px; padding: 14px; border: 1px dashed var(--border, #bbb); border-radius: 12px; }
+.profile-code { font-family: monospace; font-size: 1.25rem; font-weight: 800; letter-spacing: 2px; }
+.recent-list { text-align: left; padding-left: 20px; }
+.recent-list li { margin: 4px 0; }
+.standings-table tr.me td { font-weight: 800; }

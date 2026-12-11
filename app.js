@@ -712,6 +712,121 @@
     if (changed) saveProfile(profile);
   }
 
+
+  function apiBase() {
+    return serverUrl().replace(/^ws/, 'http').replace(/\/$/, '');
+  }
+
+  // Central record book (Neon). Falls back to the on-device record
+  // whenever the database is not set up or unreachable.
+  function renderProfileCentral() {
+    var slot = $('#profile-body');
+    if (!slot) return;
+    var url = apiBase() + '/api/profile?device=' + encodeURIComponent(deviceId()) +
+      '&name=' + encodeURIComponent(S.name || 'Player');
+    fetch(url).then(function (r) { return r.json(); }).then(function (data) {
+      if (!data || !data.central || !data.board) return; // keep local view
+      var board = data.board;
+      var me = deviceId();
+      var mine = board.players.filter(function (p) { return p.deviceId === me; })[0] ||
+        { wins: 0, losses: 0, draws: 0, games: 0 };
+      var names = {};
+      board.players.forEach(function (p) { names[p.deviceId] = p.name; });
+
+      // My head-to-head from the matrix.
+      var vs = {};
+      board.headToHead.forEach(function (r) {
+        var opp = r.white === me ? r.black : (r.black === me ? r.white : null);
+        if (!opp) return;
+        var rec = vs[opp] || { w: 0, l: 0, d: 0 };
+        if (!r.winner) rec.d += r.n;
+        else if (r.winner === me) rec.w += r.n;
+        else rec.l += r.n;
+        vs[opp] = rec;
+      });
+      var vsRows = Object.keys(vs).map(function (id) {
+        var r = vs[id];
+        return { name: names[id] || 'Family', w: r.w, l: r.l, d: r.d };
+      }).sort(function (a, b) { return (b.w + b.l + b.d) - (a.w + a.l + a.d); });
+
+      var html = '<div class="profile-totals">' +
+        '<div><strong>' + mine.wins + '</strong><span>Wins</span></div>' +
+        '<div><strong>' + mine.losses + '</strong><span>Losses</span></div>' +
+        '<div><strong>' + mine.draws + '</strong><span>Draws</span></div></div>';
+
+      if (vsRows.length) {
+        html += '<h3>Your head-to-head</h3>' +
+          '<table class="standings-table"><thead><tr><th>Against</th><th>Won</th>' +
+          '<th>Lost</th><th>Drew</th><th>Games</th></tr></thead><tbody>' +
+          vsRows.map(function (r) {
+            return '<tr><td>' + esc(r.name) + '</td><td>' + r.w + '</td><td>' + r.l +
+              '</td><td>' + r.d + '</td><td>' + (r.w + r.l + r.d) + '</td></tr>';
+          }).join('') + '</tbody></table>';
+      } else {
+        html += '<p class="muted">No finished online games yet. Play one with family ' +
+          'and the record book starts here.</p>';
+      }
+
+      var ranked = board.players.filter(function (p) { return p.games > 0; });
+      if (ranked.length) {
+        html += '<h3>Family leaderboard</h3>' +
+          '<table class="standings-table"><thead><tr><th>Player</th><th>Won</th>' +
+          '<th>Lost</th><th>Drew</th><th>Games</th></tr></thead><tbody>' +
+          ranked.map(function (p) {
+            return '<tr' + (p.deviceId === me ? ' class="me"' : '') + '><td>' +
+              esc(p.name) + (p.deviceId === me ? ' (you)' : '') + '</td><td>' + p.wins +
+              '</td><td>' + p.losses + '</td><td>' + p.draws + '</td><td>' + p.games +
+              '</td></tr>';
+          }).join('') + '</tbody></table>';
+      }
+
+      if (board.recent && board.recent.length) {
+        html += '<h3>Recent games</h3><ul class="recent-list">' +
+          board.recent.map(function (g) {
+            var text = !g.winnerDevice
+              ? esc(g.whiteName) + ' drew with ' + esc(g.blackName)
+              : esc(g.winnerDevice === g.whiteDevice ? g.whiteName : g.blackName) +
+                ' beat ' + esc(g.winnerDevice === g.whiteDevice ? g.blackName : g.whiteName);
+            return '<li>' + text + ' <span class="muted">(' + esc(g.mode || 'game') +
+              (g.reason ? ', ' + esc(g.reason) : '') + ')</span></li>';
+          }).join('') + '</ul>';
+      }
+
+      html += '<div class="profile-code-box"><p><strong>Your profile code:</strong> ' +
+        '<span class="profile-code">' + esc(data.profileCode || '') + '</span></p>' +
+        '<p class="muted">Keep this somewhere safe. If you get a new phone, open ' +
+        'My Profile there and enter this code to bring your whole record with you. ' +
+        'You never need it just to play.</p>' +
+        '<div class="join-row"><input class="text-input" id="claim-code" type="text" ' +
+        'autocomplete="off" autocapitalize="characters" maxlength="12" ' +
+        'placeholder="XXXX-XXXX" aria-label="Profile code">' +
+        '<button type="button" class="big-btn btn-secondary" data-action="claim-profile">' +
+        'Bring my record here</button></div></div>';
+
+      slot.innerHTML = html;
+    }).catch(function () { /* offline or waking up: local view stays */ });
+  }
+
+  function claimProfile() {
+    var input = $('#claim-code');
+    var code = input ? input.value.trim() : '';
+    if (!code) { toast('Type your profile code first — it looks like K7QX-9M2P.'); return; }
+    fetch(apiBase() + '/api/claim', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: code, deviceId: deviceId(), name: S.name || 'Player' })
+    }).then(function (r) { return r.json(); }).then(function (data) {
+      if (data && data.ok) {
+        toast('Welcome back! Your record now lives on this device.');
+        renderProfile();
+      } else {
+        toast('That code did not match anyone. Double-check it and try again.');
+      }
+    }).catch(function () {
+      toast('Could not reach the clubhouse. Try again in a moment.');
+    });
+  }
+
   function renderProfile() {
     S.screen = 'profile';
     var profile = loadProfile();
@@ -748,7 +863,7 @@
       'no matter what name you type when you join a game. ' +
       'Each family member is tracked by their own device too, so the record ' +
       'stays right even if they change their name.</p>' +
-      body +
+      '<div id="profile-body">' + body + '</div>' +
       '<div class="btn-row" style="justify-content:center">' +
       '<button type="button" class="big-btn btn-secondary" data-action="go-home">Back to Home</button>' +
       (rows.length
@@ -756,6 +871,7 @@
         : '') +
       '</div></div>';
     window.scrollTo(0, 0);
+    renderProfileCentral();
   }
 
   function renderHome() {
@@ -2629,6 +2745,10 @@
       case 'open-profile':
         readNameInput();
         renderProfile();
+        break;
+
+      case 'claim-profile':
+        claimProfile();
         break;
 
       case 'reset-profile':
