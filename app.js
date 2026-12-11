@@ -171,6 +171,14 @@
     K: '♔', Q: '♕', R: '♖', B: '♗', N: '♘', P: '♙',
     k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟'
   };
+
+  // Staunton piece artwork (Cburnett, Wikimedia Commons, CC BY-SA 3.0).
+  function pieceImg(piece, cls) {
+    var kind = piece.toLowerCase();
+    var color = piece === piece.toUpperCase() ? 'l' : 'd';
+    return '<img class="piece-img ' + (cls || '') + '" src="pieces/Chess_' + kind + color +
+      't45.svg" alt="" aria-hidden="true" draggable="false">';
+  }
   var PIECE_NAMES = { k: 'king', q: 'queen', r: 'rook', b: 'bishop', n: 'knight', p: 'pawn' };
   var PIECE_VALUES = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 
@@ -265,7 +273,7 @@
   function capturedRowHTML(capturedKinds, capturedColor, diffForThisRow) {
     var glyphs = capturedKinds.map(function (k) {
       var piece = capturedColor === 'w' ? k.toUpperCase() : k;
-      return '<span class="cap-' + (capturedColor === 'w' ? 'white' : 'black') + '">' + GLYPHS[piece] + '</span>';
+      return '<span class="cap-' + (capturedColor === 'w' ? 'white' : 'black') + '">' + pieceImg(piece, 'cap-img') + '</span>';
     }).join('');
     var diff = diffForThisRow > 0 ? '<span class="material-diff">+' + diffForThisRow + '</span>' : '';
     return '<div class="captured-row" aria-hidden="true">' + (glyphs || '&nbsp;') + diff + '</div>';
@@ -391,7 +399,7 @@
         var inner = '';
         if (piece) {
           inner += '<span class="piece ' + (pieceColor(piece) === 'w' ? 'white' : 'black') +
-            '" aria-hidden="true">' + GLYPHS[piece] + '</span>';
+            '" aria-hidden="true">' + pieceImg(piece, 'board-img') + '</span>';
         }
         if (legalDests[sq] === 'move') inner += '<span class="dot" aria-hidden="true"></span>';
         if (legalDests[sq] === 'capture') inner += '<span class="capture-ring" aria-hidden="true"></span>';
@@ -496,7 +504,7 @@
           return '<button type="button" class="promo-btn' + (active ? ' active' : '') +
             '" data-promo="' + kind + '" aria-pressed="' + (active ? 'true' : 'false') + '">' +
             '<span class="promo-glyph piece ' + (moverColor === 'w' ? 'white' : 'black') + '">' +
-            GLYPHS[piece] + '</span>' + names[kind] + '</button>';
+            pieceImg(piece, 'promo-img') + '</span>' + names[kind] + '</button>';
         }).join('') + '</div>';
     }
 
@@ -824,7 +832,7 @@
         var cls = 'mini-cell ' + (((col + row) % 2 === 0) ? 'light' : 'dark');
         var content = '';
         if (dx === 0 && dy === 0) {
-          content = '<span class="piece white">' + GLYPHS[piece] + '</span>';
+          content = '<span class="piece white">' + pieceImg(piece, 'mini-img') + '</span>';
         } else if (captures && captures.some(function (d) { return d[0] === dx && d[1] === dy; })) {
           content = '<span class="mini-x" aria-hidden="true">×</span>';
         } else if (dots.some(function (d) { return d[0] === dx && d[1] === dy; })) {
@@ -852,26 +860,26 @@
     var diag = [[1,1],[1,-1],[-1,1],[-1,-1]];
     var straight = [[1,0],[-1,0],[0,1],[0,-1]];
     var pieces = [
-      { piece: 'P', title: 'Pawn ♙ — the little foot soldier',
+      { piece: 'P', title: 'Pawn — the little foot soldier',
         dots: [[0,-1],[0,-2]], captures: [[-1,-1],[1,-1]],
         text: 'Pawns march straight forward one square (two squares on their very first move). ' +
           'But they capture diagonally — the red × squares. If a pawn reaches the far end of the board, ' +
           'it turns into a queen (or rook, bishop, or knight). That is called promotion, and it is a big deal.' },
-      { piece: 'N', title: 'Knight ♘ — the horse that jumps',
+      { piece: 'N', title: 'Knight — the horse that jumps',
         dots: [[1,-2],[2,-1],[2,1],[1,2],[-1,2],[-2,1],[-2,-1],[-1,-2]], captures: [],
         text: 'Knights move in an L shape: two squares one way, then one square to the side. ' +
           'They are the only piece that can jump over others. Sneaky and wonderful.' },
-      { piece: 'B', title: 'Bishop ♗ — the diagonal slider',
+      { piece: 'B', title: 'Bishop — the diagonal slider',
         dots: lineDots(diag, 2), captures: [],
         text: 'Bishops glide diagonally as far as the path is clear. Each bishop stays on its own color forever.' },
-      { piece: 'R', title: 'Rook ♖ — the castle tower',
+      { piece: 'R', title: 'Rook — the castle tower',
         dots: lineDots(straight, 2), captures: [],
         text: 'Rooks charge straight up, down, left, and right as far as the path is clear. Very strong, especially near the end.' },
-      { piece: 'Q', title: 'Queen ♕ — the most powerful piece',
+      { piece: 'Q', title: 'Queen — the most powerful piece',
         dots: lineDots(diag.concat(straight), 2), captures: [],
         text: 'The queen moves like a rook and a bishop combined — any direction, any distance. ' +
           'Protect yours, and watch out for theirs.' },
-      { piece: 'K', title: 'King ♔ — the one you protect',
+      { piece: 'K', title: 'King — the one you protect',
         dots: lineDots(diag.concat(straight), 1), captures: [],
         text: 'The king moves one square in any direction. He is not strong, but he is everything: ' +
           'if he cannot escape, the game is over.' }

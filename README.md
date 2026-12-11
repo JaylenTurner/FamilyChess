@@ -108,3 +108,9 @@ node tests/server.test.js   # full multiplayer flows with real WebSocket
   in-progress games are lost (just start a new room).
 - `puzzles.js` holds the Puzzle Rush positions; every puzzle's mate is
   verified by the engine tests.
+
+## Credits
+
+Chess piece artwork: the Staunton set by [Cburnett](https://commons.wikimedia.org/wiki/User:Cburnett)
+via Wikimedia Commons (`Chess_*t45.svg`), licensed
+[CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/).

@@ -778,3 +778,11 @@ table.standings tr.me td { background: var(--green-soft); font-weight: 800; }
   .board.shake { animation: none; }
   .spinner { animation-duration: 2.5s !important; }
 }
+
+/* ---------- Staunton piece artwork ---------- */
+.piece-img { display: block; pointer-events: none; user-select: none; -webkit-user-drag: none; }
+.square .piece { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; }
+.board-img { width: 92%; height: 92%; filter: drop-shadow(0 2px 2px rgba(0,0,0,0.35)); }
+.captured-row .cap-img { width: 26px; height: 26px; display: inline-block; vertical-align: middle; margin-right: -6px; }
+.promo-btn .promo-img { width: 52px; height: 52px; margin: 0 auto; }
+.mini-cell .mini-img { width: 90%; height: 90%; }
