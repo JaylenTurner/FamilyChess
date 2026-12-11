@@ -76,13 +76,18 @@ function createRoom(mode, options) {
   return room;
 }
 
-function addPlayer(room, name, socket, spectator) {
+function sanitizeDeviceId(id) {
+  return (typeof id === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(id)) ? id : null;
+}
+
+function addPlayer(room, name, socket, spectator, deviceId) {
   const player = {
     id: randId('p_'),
     name: sanitizeName(name),
     token: crypto.randomBytes(24).toString('hex'),
     connected: true,
     spectator: !!spectator,
+    deviceId: sanitizeDeviceId(deviceId),
     socket: socket || null,
     disconnectedAt: null,
     streak: 0,
@@ -190,6 +195,7 @@ function snapshot(room) {
         name: p.name,
         connected: p.connected,
         spectator: !!p.spectator,
+        deviceId: p.deviceId || null,
         streak: p.streak,
         points: p.points,
         wins: p.wins,
@@ -672,7 +678,7 @@ function handleCreate(socket, msg) {
   const mode = MODES.includes(msg.mode) ? msg.mode : null;
   if (!mode) return sendError(socket, 'invalid mode');
   const room = createRoom(mode, normalizeOptions(mode, msg.options));
-  const player = addPlayer(room, msg.name, socket);
+  const player = addPlayer(room, msg.name, socket, false, msg.deviceId);
   room.hostId = player.id;
   if (mode === 'koth') room.queue.push(player.id);
   bindSocket(socket, room, player);
@@ -701,7 +707,7 @@ function handleJoin(socket, msg) {
     spectator = seated >= 2;
   }
 
-  const player = addPlayer(room, msg.name, socket, spectator);
+  const player = addPlayer(room, msg.name, socket, spectator, msg.deviceId);
   bindSocket(socket, room, player);
 
   if (room.mode === 'duel') {

@@ -786,3 +786,12 @@ table.standings tr.me td { background: var(--green-soft); font-weight: 800; }
 .captured-row .cap-img { width: 26px; height: 26px; display: inline-block; vertical-align: middle; margin-right: -6px; }
 .promo-btn .promo-img { width: 52px; height: 52px; margin: 0 auto; }
 .mini-cell .mini-img { width: 90%; height: 90%; }
+
+/* ---------- Device profile ---------- */
+.profile-totals { display: flex; gap: 12px; justify-content: center; margin: 16px 0; }
+.profile-totals div { text-align: center; background: var(--card-bg, rgba(0,0,0,0.04)); border-radius: 12px; padding: 10px 22px; }
+.profile-totals strong { display: block; font-size: 1.8rem; line-height: 1.1; }
+.profile-totals span { font-size: 0.85rem; opacity: 0.75; }
+.standings-table { width: 100%; border-collapse: collapse; margin: 8px 0 16px; }
+.standings-table th, .standings-table td { padding: 8px 6px; text-align: center; border-bottom: 1px solid var(--border, #ddd); }
+.standings-table th:first-child, .standings-table td:first-child { text-align: left; }

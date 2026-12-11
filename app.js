@@ -643,6 +643,121 @@
     return name;
   }
 
+
+  /* ----------------------------------------------------------
+     Device profile: this phone/tablet/computer gets a permanent
+     ID (saved in the browser), so your record follows the device
+     no matter what name you type. Browsers cannot read a MAC
+     address, so we mint our own ID on first visit and keep it.
+     Results are stored on this device; each finished online game
+     you played is recorded once, against the opponent's device.
+     ---------------------------------------------------------- */
+
+  function deviceId() {
+    var id = store('fc-device-id');
+    if (!id) {
+      id = 'dev-' + Date.now().toString(36) + '-' +
+        Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 10);
+      store('fc-device-id', id);
+    }
+    return id;
+  }
+
+  function loadProfile() {
+    try {
+      var raw = store('fc-profile');
+      if (raw) {
+        var p = JSON.parse(raw);
+        if (p && p.opponents && p.recorded) return p;
+      }
+    } catch (e) { /* fall through */ }
+    return { opponents: {}, recorded: {} };
+  }
+
+  function saveProfile(p) {
+    // Keep the recorded-game ledger from growing forever.
+    var keys = Object.keys(p.recorded);
+    if (keys.length > 500) {
+      keys.slice(0, keys.length - 500).forEach(function (k) { delete p.recorded[k]; });
+    }
+    store('fc-profile', JSON.stringify(p));
+  }
+
+  // Called on every room state: record any finished game I played in,
+  // exactly once, against the opponent's device (name is just a label).
+  function recordProfileResults(state) {
+    var me = S.online.playerId;
+    if (!me || !state || !state.games) return;
+    var profile = loadProfile();
+    var changed = false;
+    state.games.forEach(function (g) {
+      if (g.status !== 'finished') return;
+      if (g.whiteId !== me && g.blackId !== me) return;
+      var key = (state.code || '') + ':' + g.id;
+      if (profile.recorded[key]) return;
+      var oppId = g.whiteId === me ? g.blackId : g.whiteId;
+      var opp = playerById(state, oppId);
+      var oppKey = (opp && opp.deviceId) ? opp.deviceId : 'name:' + (opp ? opp.name : 'Unknown');
+      var rec = profile.opponents[oppKey] ||
+        { name: opp ? opp.name : 'Unknown', w: 0, l: 0, d: 0, last: 0 };
+      rec.name = opp ? opp.name : rec.name;
+      if (!g.winnerId) rec.d++;
+      else if (g.winnerId === me) rec.w++;
+      else rec.l++;
+      rec.last = Date.now();
+      profile.opponents[oppKey] = rec;
+      profile.recorded[key] = 1;
+      changed = true;
+    });
+    if (changed) saveProfile(profile);
+  }
+
+  function renderProfile() {
+    S.screen = 'profile';
+    var profile = loadProfile();
+    var rows = Object.keys(profile.opponents).map(function (k) {
+      return profile.opponents[k];
+    }).sort(function (a, b) {
+      return (b.w + b.l + b.d) - (a.w + a.l + a.d) || b.last - a.last;
+    });
+    var tw = 0, tl = 0, td = 0;
+    rows.forEach(function (r) { tw += r.w; tl += r.l; td += r.d; });
+
+    var body;
+    if (!rows.length) {
+      body = '<p class="muted">No finished online games on this device yet. ' +
+        'Play a game with family and your record will start building here — ' +
+        'win, lose, or draw, against each person.</p>';
+    } else {
+      body = '<div class="profile-totals">' +
+        '<div><strong>' + tw + '</strong><span>Wins</span></div>' +
+        '<div><strong>' + tl + '</strong><span>Losses</span></div>' +
+        '<div><strong>' + td + '</strong><span>Draws</span></div>' +
+        '</div>' +
+        '<table class="standings-table"><thead><tr><th>Against</th><th>Won</th>' +
+        '<th>Lost</th><th>Drew</th><th>Games</th></tr></thead><tbody>' +
+        rows.map(function (r) {
+          return '<tr><td>' + esc(r.name) + '</td><td>' + r.w + '</td><td>' + r.l +
+            '</td><td>' + r.d + '</td><td>' + (r.w + r.l + r.d) + '</td></tr>';
+        }).join('') + '</tbody></table>';
+    }
+
+    appEl.innerHTML = topBarHTML() +
+      '<div class="card"><h1 class="center">My Profile</h1>' +
+      '<p class="center muted">This profile lives on this device, so it stays yours ' +
+      'no matter what name you type when you join a game. ' +
+      'Each family member is tracked by their own device too, so the record ' +
+      'stays right even if they change their name.</p>' +
+      body +
+      '<div class="btn-row" style="justify-content:center">' +
+      '<button type="button" class="big-btn btn-secondary" data-action="go-home">Back to Home</button>' +
+      (rows.length
+        ? '<button type="button" class="big-btn btn-ghost" data-action="reset-profile">Reset my record</button>'
+        : '') +
+      '</div></div>';
+    window.scrollTo(0, 0);
+  }
+
   function renderHome() {
     S.screen = 'home';
     S.orientationOverride = null;
@@ -672,6 +787,7 @@
       '<input class="text-input" id="name-input" type="text" autocomplete="name" maxlength="24" ' +
       'placeholder="e.g. Grandpa" value="' + esc(S.name) + '"></div>' +
       '<p class="muted">This is the name family will see in games. We will remember it on this device.</p>' +
+      '<div class="btn-row"><button type="button" class="big-btn btn-secondary" data-action="open-profile">My Profile — wins &amp; losses</button></div>' +
       '</div>' +
       (session
         ? '<div class="rejoin-banner"><p><strong>You have a game waiting</strong> (code ' + esc(session.code) + ').</p>' +
@@ -1119,6 +1235,7 @@
   function acceptOnlineState(state) {
     var o = S.online;
     o.state = state;
+    recordProfileResults(state);
     if (state.code) o.code = state.code;
     if (state.serverNow) o.clockOffsetMs = state.serverNow - Date.now();
     // Track how long our opponent has been disconnected (for Claim win).
@@ -1173,6 +1290,7 @@
       type: 'create',
       mode: o.mode,
       name: name,
+      deviceId: deviceId(),
       options: {
         timerSec: o.timerSec,
         color: o.mode === 'duel' ? o.color : 'random',
@@ -1192,7 +1310,7 @@
       if (input) input.focus();
       return;
     }
-    startOnline({ type: 'join', code: code, name: name });
+    startOnline({ type: 'join', code: code, name: name, deviceId: deviceId() });
   }
 
   function rejoinSaved() {
@@ -2506,6 +2624,21 @@
     switch (action) {
       case 'go-home':
         goHome();
+        break;
+
+      case 'open-profile':
+        readNameInput();
+        renderProfile();
+        break;
+
+      case 'reset-profile':
+        confirmDialog('Reset your record?',
+          'This clears the wins, losses, and draws saved on this device. Family members keep their own records on their devices.',
+          'Yes, reset it', function () {
+            store('fc-profile', null);
+            renderProfile();
+            toast('Record reset. Fresh start!');
+          });
         break;
 
       case 'choose-mode': {
