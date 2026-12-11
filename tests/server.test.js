@@ -488,6 +488,56 @@ async function waitForServer(child, timeout = 8000) {
   throw new Error('server did not come up in time');
 }
 
+async function testDuelSpectator() {
+  console.log('\n8. duel spectator (watch-only)');
+  const alice = await makeClient('Alice');
+  const bob = await makeClient('Bob');
+  const grandpa = await makeClient('Grandpa');
+  try {
+    const code = await createRoom(alice, 'duel', { timerSec: 600, color: 'white', chess960: false, handicap: 'none' });
+    await joinRoom(bob, code);
+    await alice.waitFor((st) => st.phase === 'playing' && activeGame(st), 'duel active');
+
+    // Third joiner becomes a watcher, not a player.
+    await joinRoom(grandpa, code);
+    const gs = grandpa.state;
+    const me = gs.players.find((p) => p.id === grandpa.playerId);
+    assert(me && me.spectator === true, 'third joiner is marked spectator');
+    assert(gs.players.filter((p) => !p.spectator).length === 2, 'still exactly two seated players');
+    const game = activeGame(gs);
+    assert(game && game.whiteId === alice.playerId && game.blackId === bob.playerId,
+      'spectator sees the live game');
+
+    // Watcher cannot move, resign, or vote rematch.
+    grandpa.send({ type: 'move', gameId: game.id, from: 12, to: 28 });
+    await grandpa.waitForError('not in this game', 'spectator move rejected');
+    assert(true, 'spectator move rejected');
+    grandpa.send({ type: 'resign', gameId: game.id });
+    await sleep(150);
+    assert(activeGame(alice.state) !== null, 'spectator resign does not end the game');
+
+    // Watcher sees moves live.
+    alice.send({ type: 'move', gameId: game.id, from: 12, to: 28 }); // e4
+    await grandpa.waitFor((st) => activeGame(st) && activeGame(st).moves.length === 1,
+      'spectator receives move broadcast');
+    assert(true, 'spectator sees moves live');
+
+    // Game ends; watcher stays for the rematch but cannot vote.
+    bob.send({ type: 'resign', gameId: game.id });
+    await grandpa.waitFor((st) => st.phase === 'finished', 'spectator sees finish');
+    grandpa.send({ type: 'rematch' });
+    await grandpa.waitForError('watchers cannot', 'spectator rematch vote rejected');
+    assert(true, 'spectator rematch vote rejected');
+    alice.send({ type: 'rematch' });
+    bob.send({ type: 'rematch' });
+    await grandpa.waitFor((st) => st.phase === 'playing' && activeGame(st), 'rematch starts');
+    assert(true, 'spectator carried into the rematch');
+  } finally {
+    alice.close(); bob.close(); grandpa.close();
+  }
+}
+
+
 async function main() {
   const serverPath = path.join(__dirname, '..', 'server', 'server.js');
   const child = spawn(process.execPath, [serverPath], {
@@ -501,7 +551,7 @@ async function main() {
     await waitForServer(child);
     console.log('health check GET / -> ok');
 
-    const tests = [testDuel, testKoth, testTournament, testRoundRobin, testReconnect, testClaimForfeit, testExtras];
+    const tests = [testDuel, testKoth, testTournament, testRoundRobin, testReconnect, testClaimForfeit, testExtras, testDuelSpectator];
     for (const t of tests) {
       try {
         await t();

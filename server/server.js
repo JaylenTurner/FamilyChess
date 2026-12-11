@@ -12,7 +12,7 @@ const GRACE_MS = (() => {
 })();
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const MODES = ['duel', 'koth', 'tournament', 'roundrobin'];
-const MAX_PLAYERS = { duel: 2, koth: 8, tournament: 4, roundrobin: 6 };
+const MAX_PLAYERS = { duel: 10, koth: 8, tournament: 4, roundrobin: 6 }; // duel: 2 players + up to 8 watchers
 
 /** @type {Map<string, object>} code -> room */
 const rooms = new Map();
@@ -76,12 +76,13 @@ function createRoom(mode, options) {
   return room;
 }
 
-function addPlayer(room, name, socket) {
+function addPlayer(room, name, socket, spectator) {
   const player = {
     id: randId('p_'),
     name: sanitizeName(name),
     token: crypto.randomBytes(24).toString('hex'),
     connected: true,
+    spectator: !!spectator,
     socket: socket || null,
     disconnectedAt: null,
     streak: 0,
@@ -188,6 +189,7 @@ function snapshot(room) {
         id: p.id,
         name: p.name,
         connected: p.connected,
+        spectator: !!p.spectator,
         streak: p.streak,
         points: p.points,
         wins: p.wins,
@@ -382,7 +384,7 @@ function startDuelGame(room, whiteId, blackId) {
 
 function duelColors(room) {
   const host = room.hostId;
-  const guest = room.playerOrder.find((id) => id !== host);
+  const guest = room.playerOrder.find((id) => id !== host && !room.players.get(id).spectator);
   let hostWhite;
   if (room.options.color === 'white') hostWhite = true;
   else if (room.options.color === 'black') hostWhite = false;
@@ -642,7 +644,8 @@ function removePlayer(room, playerId) {
   room.rematchVotes.delete(playerId);
 
   if (room.hostId === playerId) {
-    room.hostId = room.playerOrder[0] || null;
+    room.hostId = room.playerOrder.find((id) => !room.players.get(id).spectator)
+      || room.playerOrder[0] || null;
   }
 
   if (game) {
@@ -691,15 +694,19 @@ function handleJoin(socket, msg) {
   if ((room.mode === 'tournament' || room.mode === 'roundrobin') && room.phase !== 'lobby') {
     return sendError(socket, 'game already started');
   }
-  if (room.mode === 'duel' && room.phase === 'finished') {
-    return sendError(socket, 'room full');
+  // Duel: first two joiners play; anyone after that watches (spectator).
+  let spectator = false;
+  if (room.mode === 'duel') {
+    const seated = [...room.players.values()].filter((p) => !p.spectator).length;
+    spectator = seated >= 2;
   }
 
-  const player = addPlayer(room, msg.name, socket);
+  const player = addPlayer(room, msg.name, socket, spectator);
   bindSocket(socket, room, player);
 
   if (room.mode === 'duel') {
-    if (room.players.size === 2) {
+    const seated = [...room.players.values()].filter((p) => !p.spectator).length;
+    if (!spectator && seated === 2) {
       const { whiteId, blackId } = duelColors(room);
       startDuelGame(room, whiteId, blackId);
     }
@@ -857,7 +864,9 @@ function handleDrawDecline(socket, room, player, msg) {
 function handleRematch(socket, room, player) {
   if (room.mode !== 'duel') return sendError(socket, 'rematch is duel only');
   if (room.phase !== 'finished') return sendError(socket, 'game is not finished');
-  if (room.players.size !== 2) return sendError(socket, 'opponent has left');
+  if (player.spectator) return sendError(socket, 'watchers cannot vote for a rematch');
+  const seated = [...room.players.values()].filter((p) => !p.spectator).length;
+  if (seated !== 2) return sendError(socket, 'opponent has left');
   room.rematchVotes.add(player.id);
   if (room.rematchVotes.size >= 2) {
     const last = room.games[room.games.length - 1];

@@ -1294,6 +1294,7 @@
       var badges = '';
       if (p.id === state.hostId) badges += ' <span class="host-badge">host</span>';
       if (p.id === S.online.playerId) badges += ' <span class="host-badge">you</span>';
+      if (p.spectator) badges += ' <span class="host-badge">watching</span>';
       if (p.streak) badges += ' <span class="streak-badge">streak: ' + p.streak + '</span>';
       return '<li class="player-row">' +
         '<span class="' + (p.connected ? 'dot-connected' : 'dot-away') + '" aria-hidden="true"></span>' +
@@ -1426,6 +1427,15 @@
       if (myDone.length) { renderOnlineGame(state, myDone[myDone.length - 1]); return; }
     }
 
+    var mePlayer = playerById(state, S.online.playerId);
+    if (state.mode === 'duel' && mePlayer && mePlayer.spectator) {
+      var doneGames = (state.games || []).filter(function (g) { return g.status === 'finished'; });
+      renderSpectate(state, doneGames.length && state.phase === 'finished'
+        ? resultHeadline(state, doneGames[doneGames.length - 1]) + '. You are watching — if they rematch, the new game appears here.'
+        : 'You are watching this game — pull up a chair!');
+      return;
+    }
+
     if (state.phase === 'finished') { renderOnlineFinished(state); return; }
 
     // Playing, but I'm not in a live game: spectate / sit out this round.
@@ -1453,7 +1463,7 @@
     var waitingText;
     if (state.mode === 'duel') {
       waitingText = count < 2
-        ? 'Share the code with your opponent. The game starts the moment they join.'
+        ? 'Share the code with your opponent. The game starts the moment they join. Family can join with the same code just to watch.'
         : 'Your opponent is here — starting…';
     } else if (state.mode === 'koth') {
       waitingText = count < 2
@@ -1712,6 +1722,7 @@
   function renderSpectate(state, note) {
     var games = activeGames(state);
     if (!games.length) games = (state.games || []).filter(function (g) { return g.status !== 'finished'; });
+    if (!games.length && (state.games || []).length) games = [state.games[state.games.length - 1]];
     var selected = null;
     games.forEach(function (g) { if (String(g.id) === String(S.online.spectateGameId)) selected = g; });
     if (!selected) selected = games[0] || null;
@@ -1733,7 +1744,9 @@
         ? esc(playerName(state, selected.whiteId)) + ' vs ' + esc(playerName(state, selected.blackId)) +
           (selected.status === 'active'
             ? ' — ' + esc(playerName(state, selected.turn === 'w' ? selected.whiteId : selected.blackId)) + ' to move'
-            : ' — starting soon')
+            : selected.status === 'finished'
+              ? ' — ' + esc(resultHeadline(state, selected))
+              : ' — starting soon')
         : 'Waiting for the next game…') + '</div>';
 
     var sidePanel =
