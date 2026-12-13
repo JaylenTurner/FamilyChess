@@ -124,6 +124,7 @@
     screen: 'home',            // home | options | howto | online | local | puzzle | puzzle-done
     name: store('fc-name') || '',
     showCoords: store('fc-coords') !== 'off',
+    turnAlert: store('fc-turn-alert') !== 'off',
     options: {
       mode: 'duel',
       timerSec: 600,           // 300 = 5 min, 600 = 10 min, 0 = no timer
@@ -365,7 +366,7 @@
     var checkSq = status.check ? findKing(state, state.turn) : -1;
 
     var board = document.createElement('div');
-    board.className = 'board';
+    board.className = 'board' + (opts.yourTurn ? ' your-turn-glow' : '');
     board.id = 'the-board';
     board.setAttribute('role', 'grid');
     board.setAttribute('aria-label', 'Chess board');
@@ -620,6 +621,33 @@
     board.classList.add('shake');
   }
 
+  // Unmissable "your turn": a soft two-tone beep + a buzz, fired once
+  // when the turn becomes yours. Browsers only allow sound after the
+  // player has tapped something, which joining a game covers.
+  var audioCtx = null;
+  function turnAlert() {
+    if (!S.turnAlert) return;
+    try { if (navigator.vibrate) navigator.vibrate([90, 60, 90]); } catch (e) {}
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!audioCtx) audioCtx = new AC();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      [660, 880].forEach(function (freq, i) {
+        var osc = audioCtx.createOscillator();
+        var gain = audioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.0001, audioCtx.currentTime + i * 0.14);
+        gain.gain.exponentialRampToValueAtTime(0.18, audioCtx.currentTime + i * 0.14 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + i * 0.14 + 0.16);
+        osc.connect(gain); gain.connect(audioCtx.destination);
+        osc.start(audioCtx.currentTime + i * 0.14);
+        osc.stop(audioCtx.currentTime + i * 0.14 + 0.18);
+      });
+    } catch (e) { /* sound is a bonus, never a blocker */ }
+  }
+
   // Standard game-screen skeleton: opponent on top, you at the bottom,
   // board + confirm bar in the middle, side panel for moves and buttons.
   // Names/clocks/captured rows are filled by fillPlayerBars().
@@ -648,6 +676,8 @@
     return '<div class="settings-row">' +
       '<label class="check-row"><input type="checkbox" id="coords-toggle"' +
       (S.showCoords ? ' checked' : '') + '> Square labels (a–h, 1–8)</label>' +
+      '<label class="check-row"><input type="checkbox" id="turn-alert-toggle"' +
+      (S.turnAlert ? ' checked' : '') + '> Your-turn sound</label>' +
       '<button type="button" class="big-btn btn-ghost" data-action="flip-board">Flip board</button>' +
       (extraHTML || '') +
       '</div>';
@@ -659,6 +689,12 @@
       S.showCoords = toggle.checked;
       store('fc-coords', S.showCoords ? 'on' : 'off');
       refreshBoard();
+    });
+    var alertToggle = $('#turn-alert-toggle');
+    if (alertToggle) alertToggle.addEventListener('change', function () {
+      S.turnAlert = alertToggle.checked;
+      store('fc-turn-alert', S.turnAlert ? 'on' : 'off');
+      if (S.turnAlert) turnAlert();
     });
     var flipBtn = $('[data-action="flip-board"]');
     if (flipBtn && onFlip) flipBtn.addEventListener('click', onFlip);
@@ -2103,6 +2139,7 @@
         });
       }
       if (pmMove) {
+        S.online._justPremoved = true;
         onlineSend({
           type: 'move', gameId: game.id, from: pm.from, to: pm.to,
           promotion: pmMove.promotion || undefined, premove: true
@@ -2112,6 +2149,16 @@
       }
     }
     if (finished) S.online.premove = null;
+
+    // Fire the alert once when the turn becomes ours (not on first
+    // render of a game we just joined mid-turn, not after our premove).
+    var turnKey = game.id + ':' + (game.moves ? game.moves.length : 0);
+    if (myTurn && S.online._turnKey && S.online._turnKey !== turnKey &&
+        !S.online._justPremoved) {
+      turnAlert();
+    }
+    if (myTurn) S.online._turnKey = turnKey;
+    S.online._justPremoved = false;
     S.online.displayGameId = game.id;
 
     var banner;
@@ -2120,8 +2167,12 @@
     } else if (waiting) {
       banner = '<div class="turn-banner">Next game: you vs ' + esc(oppName) + ' — starting soon…</div>';
     } else if (myTurn) {
-      banner = '<div class="turn-banner your-turn">' +
-        (game.check ? 'Check! ' : '') + 'Your turn, ' + esc(myName) + '</div>';
+      var lastSan = game.moves && game.moves.length
+        ? game.moves[game.moves.length - 1] : null;
+      banner = '<div class="turn-banner your-turn">● ' +
+        (game.check ? 'Check! ' : '') + 'YOUR TURN, ' + esc(myName) +
+        (lastSan ? '<div class="turn-sub">' + esc(oppName) + ' played ' +
+          esc(lastSan) + '</div>' : '') + '</div>';
     } else {
       banner = '<div class="turn-banner">' +
         (game.check ? 'Check! ' : '') + 'Waiting for ' + esc(oppName) + '…</div>';
@@ -2196,6 +2247,7 @@
       state: position,
       orientation: orientation,
       movable: myTurn ? myColor : null,
+      yourTurn: myTurn,
       instantMove: function () {
         var ms = onlineClockMs(game, myColor);
         return myTurn && ms != null && ms < 30000;
