@@ -461,6 +461,19 @@
     destMoves.forEach(function (m) {
       if (m.promotion && String(m.promotion).toLowerCase() === 'q') chosen = m;
     });
+    // Low on time (clock in the red): skip Confirm so the move
+    // counts the instant the destination is tapped. A promotion
+    // auto-queens, the usual choice under time pressure.
+    var instant = false;
+    try {
+      instant = !!(boardUI.current.instantMove && boardUI.current.instantMove());
+    } catch (e) { instant = false; }
+    if (instant) {
+      boardUI.selected = null;
+      boardUI.preview = null;
+      if (boardUI.current.onConfirm) boardUI.current.onConfirm(chosen);
+      return;
+    }
     boardUI.preview = {
       from: chosen.from,
       to: chosen.to,
@@ -483,9 +496,15 @@
     if (!boardUI.preview) {
       var hint = '';
       if (opts && opts.movable && canMoveNow()) {
-        hint = boardUI.selected != null
-          ? 'Now tap a dotted square to see the move.'
-          : 'Tap one of your pieces to see where it can go.';
+        var instantNow = false;
+        try { instantNow = !!(opts.instantMove && opts.instantMove()); } catch (e) {}
+        if (instantNow) {
+          hint = 'Low on time — moves count right away, no Confirm needed.';
+        } else {
+          hint = boardUI.selected != null
+            ? 'Now tap a dotted square to see the move.'
+            : 'Tap one of your pieces to see where it can go.';
+        }
       }
       slot.innerHTML = hint ? '<div class="confirm-hint">' + esc(hint) + '</div>' : '';
       return;
@@ -1940,6 +1959,10 @@
     return Math.max(0, ms);
   }
 
+  function myColorOf(game) {
+    return game && game.whiteId === S.online.playerId ? 'w' : 'b';
+  }
+
   function paintClock(el, ms, running) {
     if (!el) return;
     if (ms == null) {
@@ -1968,6 +1991,13 @@
       paintClock(el, onlineClockMs(game, color),
         game.status === 'active' && game.clockRunning === color);
     });
+    // Crossing into the red turns Confirm off — refresh the hint line.
+    var myMs = onlineClockMs(game, myColorOf(game));
+    var instantNow = myMs != null && myMs < 30000;
+    if (instantNow !== S.online._instantHint && !boardUI.preview) {
+      S.online._instantHint = instantNow;
+      drawConfirmBar();
+    }
     // Reveal the Claim win button once the opponent has been gone 2 minutes.
     if (S.online.opponentAwaySince &&
         Date.now() - S.online.opponentAwaySince >= 120000 &&
@@ -2093,6 +2123,10 @@
       state: position,
       orientation: orientation,
       movable: myTurn ? myColor : null,
+      instantMove: function () {
+        var ms = onlineClockMs(game, myColor);
+        return myTurn && ms != null && ms < 30000;
+      },
       lastMove: game.lastMove || null,
       hintSq: null,
       contextKey: 'online:' + game.id + ':' + game.fen,
@@ -2470,6 +2504,11 @@
       state: state,
       orientation: orientation,
       movable: movable,
+      instantMove: function () {
+        if (!local.clocksMs || local.over) return false;
+        var ms = local.clocksMs[state.turn];
+        return ms != null && ms < 30000;
+      },
       lastMove: local.lastMove,
       hintSq: null,
       contextKey: 'local:' + local.token + ':' + local.moves.length + ':' + state.turn,
