@@ -657,8 +657,8 @@
       turnBannerHTML +
       '<div id="bar-top"></div>' +
       '<div id="board-slot"></div>' +
-      '<div id="bar-bottom"></div>' +
       '<div id="confirm-slot" class="confirm-slot"></div>' +
+      '<div id="bar-bottom"></div>' +
       '</div>' +
       '<div class="side-panel">' + sidePanelHTML + '</div>' +
       '</div>';
