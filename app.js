@@ -2563,10 +2563,21 @@
     } else if (local.thinking) {
       banner = '<div class="turn-banner">Computer is thinking…</div>';
     } else if (local.kind === 'computer') {
+      var lastLocalSan = local.moves && local.moves.length
+        ? local.moves[local.moves.length - 1] : null;
       banner = state.turn === local.playerColor
-        ? '<div class="turn-banner your-turn">' + (status.check ? 'Check! ' : '') +
-          'Your turn, ' + esc(local.names[local.playerColor]) + '</div>'
+        ? '<div class="turn-banner your-turn">● ' + (status.check ? 'Check! ' : '') +
+          'YOUR TURN, ' + esc(local.names[local.playerColor]) +
+          (lastLocalSan && local.moves.length > 1
+            ? '<div class="turn-sub">Computer played ' + esc(lastLocalSan) + '</div>' : '') +
+          '</div>'
         : '<div class="turn-banner">Waiting for the computer…</div>';
+      // Same unmissable alert as online, once per computer reply.
+      if (!local.over && state.turn === local.playerColor &&
+          local._alertedAt !== local.moves.length && local.moves.length > 0) {
+        local._alertedAt = local.moves.length;
+        turnAlert();
+      }
     } else {
       banner = '<div class="turn-banner your-turn">' + (status.check ? 'Check! ' : '') +
         colorWord(state.turn) + ' to move — ' + esc(local.names[state.turn]) + '</div>';
@@ -2641,6 +2652,8 @@
       state: state,
       orientation: orientation,
       movable: movable,
+      yourTurn: !local.over && (local.kind !== 'computer' ||
+        state.turn === local.playerColor),
       instantMove: function () {
         if (!local.clocksMs || local.over) return false;
         var ms = local.clocksMs[state.turn];
