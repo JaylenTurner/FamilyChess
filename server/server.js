@@ -175,6 +175,7 @@ function createGame(room, { label, round = null, whiteId, blackId, slot = null }
     winnerId: null,
     drawOfferBy: null,
     chess960,
+    startFen: chess.toFEN(state),
     check: false,
   };
   return game;
@@ -224,6 +225,7 @@ function snapshot(room) {
       winnerId: g.winnerId,
       drawOfferBy: g.drawOfferBy,
       chess960: g.chess960,
+      startFen: g.startFen || null,
       check: g.check,
     })),
     championId: room.championId,
@@ -356,6 +358,7 @@ function finishGame(room, game, result, reason) {
       result,
       reason: game.reason,
       moves: game.moves,
+      startFen: game.startFen || null,
     }).catch(() => { /* record book must never break a game */ });
   }
 }
@@ -953,6 +956,15 @@ const httpServer = http.createServer(async (req, res) => {
       const profile = await db.profileFor(deviceId, name);
       if (!profile) return sendJson(res, 200, { central: false });
       return sendJson(res, 200, { central: true, ...profile });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/game') {
+      const id = parseInt(url.searchParams.get('id') || '', 10);
+      if (!db.enabled() || !Number.isInteger(id) || id <= 0) {
+        return sendJson(res, 404, { ok: false, error: 'game not found' });
+      }
+      const game = await db.gameById(id);
+      if (!game) return sendJson(res, 404, { ok: false, error: 'game not found' });
+      return sendJson(res, 200, { ok: true, game });
     }
     if (req.method === 'POST' && url.pathname === '/api/claim') {
       let body = '';

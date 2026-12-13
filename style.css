@@ -800,3 +800,15 @@ table.standings tr.me td { background: var(--green-soft); font-weight: 800; }
 .recent-list { text-align: left; padding-left: 20px; }
 .recent-list li { margin: 4px 0; }
 .standings-table tr.me td { font-weight: 800; }
+
+/* Game replay */
+.recent-game-btn { background: none; border: none; padding: 6px 2px; font: inherit;
+  color: inherit; text-align: left; cursor: pointer; width: 100%; }
+.recent-game-btn:hover, .recent-game-btn:focus { text-decoration: underline; }
+.replay-hint { color: var(--accent, #2e5e3f); font-weight: 700; white-space: nowrap; }
+.replay-card { max-width: 680px; margin: 0 auto; }
+.replay-controls { justify-content: center; flex-wrap: wrap; }
+.replay-status { font-size: 1.1rem; margin: 10px 0 4px; }
+.replay-move { background: none; border: none; font: inherit; padding: 3px 8px;
+  border-radius: 6px; cursor: pointer; color: inherit; }
+.replay-move.current { background: var(--accent, #2e5e3f); color: #fff; font-weight: 700; }

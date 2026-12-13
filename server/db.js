@@ -51,6 +51,7 @@ function ensureSchema() {
           moves JSONB,
           played_at TIMESTAMPTZ NOT NULL DEFAULT now()
         )`;
+      await sql`ALTER TABLE games ADD COLUMN IF NOT EXISTS start_fen TEXT`;
       return true;
     })().catch((err) => {
       console.error('db: schema init failed:', err.message);
@@ -104,11 +105,12 @@ async function recordGame(rec) {
     if (rec.blackDevice) await upsertPlayer(rec.blackDevice, rec.blackName);
     await sql`
       INSERT INTO games (game_uid, room_code, mode, white_device, black_device,
-                         white_name, black_name, winner_device, result, reason, moves)
+                         white_name, black_name, winner_device, result, reason, moves,
+                         start_fen)
       VALUES (${rec.gameUid}, ${rec.roomCode}, ${rec.mode}, ${rec.whiteDevice},
               ${rec.blackDevice}, ${rec.whiteName}, ${rec.blackName},
               ${rec.winnerDevice}, ${rec.result}, ${rec.reason},
-              ${JSON.stringify(rec.moves || [])}::jsonb)
+              ${JSON.stringify(rec.moves || [])}::jsonb, ${rec.startFen || null})
       ON CONFLICT (game_uid) DO NOTHING`;
     return true;
   } catch (err) {
@@ -139,7 +141,7 @@ async function leaderboard() {
     WHERE white_device IS NOT NULL AND black_device IS NOT NULL
     GROUP BY white_device, black_device, winner_device`;
   const recent = await sql`
-    SELECT white_name, black_name, winner_device, white_device, black_device,
+    SELECT id, white_name, black_name, winner_device, white_device, black_device,
            result, reason, mode, played_at
     FROM games ORDER BY played_at DESC LIMIT 15`;
   return {
@@ -153,6 +155,7 @@ async function leaderboard() {
       winner: r.winner_device, n: Number(r.n),
     })),
     recent: recent.map((g) => ({
+      id: Number(g.id),
       whiteName: g.white_name, blackName: g.black_name,
       winnerDevice: g.winner_device, whiteDevice: g.white_device,
       blackDevice: g.black_device, result: g.result, reason: g.reason,
@@ -194,6 +197,26 @@ async function claimProfile(code, newDeviceId, name) {
   return { ok: true, name: name || old.name };
 }
 
+// One finished game with its full move list, for the replay screen.
+async function gameById(id) {
+  if (!sql || !id) return null;
+  if (!(await ensureSchema())) return null;
+  const rows = await sql`
+    SELECT id, mode, white_name, black_name, winner_device, white_device,
+           black_device, result, reason, moves, start_fen, played_at
+    FROM games WHERE id = ${id}`;
+  if (!rows.length) return null;
+  const g = rows[0];
+  return {
+    id: Number(g.id), mode: g.mode,
+    whiteName: g.white_name, blackName: g.black_name,
+    winnerDevice: g.winner_device, whiteDevice: g.white_device,
+    blackDevice: g.black_device, result: g.result, reason: g.reason,
+    moves: Array.isArray(g.moves) ? g.moves : [],
+    startFen: g.start_fen || null, playedAt: g.played_at,
+  };
+}
+
 module.exports = {
   enabled: () => !!sql,
   ensureSchema,
@@ -202,4 +225,5 @@ module.exports = {
   leaderboard,
   profileFor,
   claimProfile,
+  gameById,
 };

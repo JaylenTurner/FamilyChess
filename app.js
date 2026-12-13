@@ -713,6 +713,151 @@
   }
 
 
+
+  /* ----------------------------------------------------------
+     Game replay — step through a finished game move by move.
+     Moves are stored as SAN; we rebuild each position by
+     matching the SAN against the legal moves. No engine
+     judgment, just the board as it was.
+     ---------------------------------------------------------- */
+
+  var replay = null; // {sans, states, lastMoves, idx, whiteName, blackName,
+                     //  result, reason, orientation, timer, truncated}
+
+  function normSAN(s) { return String(s || '').replace(/[+#]$/, ''); }
+
+  function openReplay(data) {
+    stopReplayTimer();
+    var state = (data.startFen && parseFEN(data.startFen)) || freshState(false);
+    if (!state) { toast('Sorry — that game could not be loaded.'); return; }
+    var states = [state];
+    var lastMoves = [null];
+    var sans = [];
+    var truncated = false;
+    (data.moves || []).forEach(function (san) {
+      if (truncated) return;
+      var cur = states[states.length - 1];
+      var match = null;
+      legalMoves(cur).forEach(function (m) {
+        if (!match && normSAN(moveSAN(cur, m)) === normSAN(san)) match = m;
+      });
+      if (!match) { truncated = true; return; }
+      states.push(applyMove(cur, match));
+      lastMoves.push({ from: match.from, to: match.to });
+      sans.push(san);
+    });
+    replay = {
+      sans: sans, states: states, lastMoves: lastMoves, idx: 0,
+      whiteName: data.whiteName || 'White', blackName: data.blackName || 'Black',
+      result: data.result || '', reason: data.reason || '',
+      orientation: data.orientation || 'w', timer: null, truncated: truncated
+    };
+    renderReplay();
+  }
+
+  function openReplayById(id) {
+    toast('Loading that game…');
+    fetch(apiBase() + '/api/game?id=' + encodeURIComponent(id))
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        if (!data || !data.ok || !data.game) {
+          toast('Sorry — that game could not be found.');
+          return;
+        }
+        var g = data.game;
+        g.orientation = (g.blackDevice && g.blackDevice === deviceId()) ? 'b' : 'w';
+        openReplay(g);
+      })
+      .catch(function () {
+        toast('Could not reach the clubhouse. It may be waking up — try again in a moment.');
+      });
+  }
+
+  function stopReplayTimer() {
+    if (replay && replay.timer) { clearInterval(replay.timer); replay.timer = null; }
+  }
+
+  function replayGo(idx) {
+    if (!replay) return;
+    replay.idx = Math.max(0, Math.min(replay.sans.length, idx));
+    if (replay.idx >= replay.sans.length) stopReplayTimer();
+    renderReplay();
+  }
+
+  function replayTogglePlay() {
+    if (!replay) return;
+    if (replay.timer) { stopReplayTimer(); renderReplay(); return; }
+    if (replay.idx >= replay.sans.length) replay.idx = 0;
+    replay.timer = setInterval(function () {
+      if (!replay || S.screen !== 'replay') { stopReplayTimer(); return; }
+      replayGo(replay.idx + 1);
+    }, 1400);
+    renderReplay();
+  }
+
+  function renderReplay() {
+    if (!replay) return;
+    S.screen = 'replay';
+    var idx = replay.idx;
+    var total = replay.sans.length;
+    var moveLabel = idx === 0
+      ? 'Starting position'
+      : 'Move ' + Math.ceil(idx / 2) + (idx % 2 === 1 ? ' — White: ' : ' — Black: ') +
+        replay.sans[idx - 1];
+    var resultText = replay.result
+      ? esc(replay.whiteName) + ' vs ' + esc(replay.blackName) + ' · ' +
+        esc(replay.result) + (replay.reason ? ' (' + esc(replay.reason) + ')' : '')
+      : esc(replay.whiteName) + ' vs ' + esc(replay.blackName);
+
+    var rows = '';
+    for (var i = 0; i < total; i += 2) {
+      function cell(j) {
+        if (j >= total) return '<td></td>';
+        return '<td><button type="button" class="replay-move' +
+          (idx === j + 1 ? ' current' : '') + '" data-action="replay-jump" data-idx="' +
+          (j + 1) + '">' + esc(replay.sans[j]) + '</button></td>';
+      }
+      rows += '<tr><td class="move-num">' + (i / 2 + 1) + '.</td>' + cell(i) + cell(i + 1) + '</tr>';
+    }
+
+    appEl.innerHTML = topBarHTML() +
+      '<div class="card replay-card"><h1 class="center">Game Replay</h1>' +
+      '<p class="center muted">' + resultText + '</p>' +
+      '<div id="replay-board"></div><div id="replay-confirm"></div>' +
+      '<p class="center replay-status"><strong>' + esc(moveLabel) + '</strong>' +
+      ' <span class="muted">(' + idx + ' of ' + total + ' moves)</span></p>' +
+      (replay.truncated
+        ? '<p class="center muted">This older game could only be rebuilt partway.</p>' : '') +
+      '<div class="btn-row replay-controls">' +
+      '<button type="button" class="big-btn btn-secondary" data-action="replay-start" aria-label="Back to start">⏮</button>' +
+      '<button type="button" class="big-btn btn-secondary" data-action="replay-prev" aria-label="Previous move">◀</button>' +
+      '<button type="button" class="big-btn btn-primary" data-action="replay-play">' +
+        (replay.timer ? 'Pause' : 'Play') + '</button>' +
+      '<button type="button" class="big-btn btn-secondary" data-action="replay-next" aria-label="Next move">▶</button>' +
+      '<button type="button" class="big-btn btn-secondary" data-action="replay-end" aria-label="Jump to end">⏭</button>' +
+      '</div>' +
+      '<div class="btn-row" style="justify-content:center">' +
+      '<button type="button" class="big-btn btn-ghost" data-action="replay-flip">Flip board</button>' +
+      '<button type="button" class="big-btn btn-ghost" data-action="open-profile">Back to Profile</button>' +
+      '</div>' +
+      (total
+        ? '<div class="move-list" id="replay-moves"><table>' + rows + '</table></div>'
+        : '<p class="center muted">No moves were played in this game.</p>') +
+      '</div>';
+
+    mountBoard($('#replay-board'), $('#replay-confirm'), {
+      state: replay.states[idx],
+      orientation: replay.orientation,
+      movable: null,
+      lastMove: replay.lastMoves[idx],
+      hintSq: null,
+      contextKey: 'replay:' + idx + ':' + replay.orientation,
+      onConfirm: function () { /* watching only */ }
+    });
+    var cur = $('.replay-move.current');
+    if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest' });
+  }
+
   function apiBase() {
     return serverUrl().replace(/^ws/, 'http').replace(/\/$/, '');
   }
@@ -781,14 +926,17 @@
       }
 
       if (board.recent && board.recent.length) {
-        html += '<h3>Recent games</h3><ul class="recent-list">' +
+        html += '<h3>Recent games</h3><p class="muted">Tap a game to watch it again, move by move.</p><ul class="recent-list">' +
           board.recent.map(function (g) {
             var text = !g.winnerDevice
               ? esc(g.whiteName) + ' drew with ' + esc(g.blackName)
               : esc(g.winnerDevice === g.whiteDevice ? g.whiteName : g.blackName) +
                 ' beat ' + esc(g.winnerDevice === g.whiteDevice ? g.blackName : g.whiteName);
-            return '<li>' + text + ' <span class="muted">(' + esc(g.mode || 'game') +
-              (g.reason ? ', ' + esc(g.reason) : '') + ')</span></li>';
+            return '<li><button type="button" class="recent-game-btn" ' +
+              'data-action="replay-game" data-game-id="' + esc(g.id) + '">' + text +
+              ' <span class="muted">(' + esc(g.mode || 'game') +
+              (g.reason ? ', ' + esc(g.reason) : '') + ')</span>' +
+              ' <span class="replay-hint">▶ Replay</span></button></li>';
           }).join('') + '</ul>';
       }
 
@@ -1906,7 +2054,10 @@
       '<p class="muted">Code <strong>' + esc(state.code) + '</strong> · ' + esc(timerSummary(state)) +
       (game.chess960 ? ' · Chess960' : '') + '</p>' +
       settingsRowHTML() +
-      (finished ? '' :
+      (finished
+        ? '<div class="btn-row"><button type="button" class="big-btn btn-primary" ' +
+          'data-action="replay-current" data-game="' + esc(game.id) + '">▶ Watch replay</button></div>'
+        :
         '<div class="btn-row">' +
         '<button type="button" class="big-btn btn-secondary" data-action="draw-offer" data-game="' + esc(game.id) + '">Offer draw</button>' +
         '<button type="button" class="big-btn btn-danger" data-action="resign-online" data-game="' + esc(game.id) + '">Resign</button>' +
@@ -2700,6 +2851,7 @@
      ---------------------------------------------------------- */
 
   function goHome() {
+    stopReplayTimer();
     if (S.screen === 'online') {
       var state = S.online.state;
       if (state && state.phase !== 'finished') {
@@ -2749,6 +2901,43 @@
 
       case 'claim-profile':
         claimProfile();
+        break;
+
+      case 'replay-game':
+        openReplayById(btn.dataset.gameId);
+        break;
+
+      case 'replay-current': {
+        var st2 = S.online.state;
+        var g2 = st2 ? (st2.games || []).filter(function (x) {
+          return x.id === btn.dataset.game;
+        })[0] : null;
+        if (g2) {
+          openReplay({
+            whiteName: playerName(st2, g2.whiteId),
+            blackName: playerName(st2, g2.blackId),
+            result: g2.result, reason: g2.reason,
+            moves: g2.moves || [], startFen: g2.startFen || null,
+            orientation: g2.blackId === S.online.playerId ? 'b' : 'w'
+          });
+        }
+        break;
+      }
+
+      case 'replay-start': stopReplayTimer(); replayGo(0); break;
+      case 'replay-prev': stopReplayTimer(); replayGo(replay ? replay.idx - 1 : 0); break;
+      case 'replay-next': stopReplayTimer(); replayGo(replay ? replay.idx + 1 : 0); break;
+      case 'replay-end': stopReplayTimer(); replayGo(replay ? replay.sans.length : 0); break;
+      case 'replay-play': replayTogglePlay(); break;
+      case 'replay-jump':
+        stopReplayTimer();
+        replayGo(parseInt(btn.dataset.idx, 10) || 0);
+        break;
+      case 'replay-flip':
+        if (replay) {
+          replay.orientation = replay.orientation === 'w' ? 'b' : 'w';
+          renderReplay();
+        }
         break;
 
       case 'reset-profile':
