@@ -854,8 +854,16 @@
       contextKey: 'replay:' + idx + ':' + replay.orientation,
       onConfirm: function () { /* watching only */ }
     });
+    // Keep the current move visible inside the move list only —
+    // never scroll the whole page while stepping through.
+    var list = $('#replay-moves');
     var cur = $('.replay-move.current');
-    if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest' });
+    if (list && cur) {
+      var top = cur.offsetTop - list.offsetTop;
+      if (top < list.scrollTop || top + cur.offsetHeight > list.scrollTop + list.clientHeight) {
+        list.scrollTop = top - list.clientHeight / 2;
+      }
+    }
   }
 
   function apiBase() {
