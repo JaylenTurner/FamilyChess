@@ -348,7 +348,13 @@
     var orientation = opts.orientation || 'w';
     var legalDests = {};
     if (boardUI.selected != null && !boardUI.preview) {
-      legalMoves(opts.state, boardUI.selected).forEach(function (m) {
+      var destState = opts.state;
+      if (!canMoveNow() && opts.premoveColor) {
+        // Premove: show where the piece could go if it were our turn.
+        destState = Object.assign({}, opts.state,
+          { turn: opts.premoveColor, ep: null });
+      }
+      legalMoves(destState, boardUI.selected).forEach(function (m) {
         var target = opts.state.board[m.to];
         var isCapture = m.capture || m.ep ||
           (target && pieceColor(target) !== opts.state.turn);
@@ -391,6 +397,9 @@
         if (opts.lastMove && (opts.lastMove.from === sq || opts.lastMove.to === sq)) {
           btn.classList.add('last-move');
         }
+        if (opts.premove && (opts.premove.from === sq || opts.premove.to === sq)) {
+          btn.classList.add('premove-sq');
+        }
         if (boardUI.preview && boardUI.preview.from === sq) btn.classList.add('preview-from');
         if (boardUI.preview && boardUI.preview.to === sq) btn.classList.add('preview-to');
         if (sq === checkSq) btn.classList.add('check');
@@ -427,7 +436,27 @@
   function onSquareTap(sq) {
     var opts = boardUI.current;
     if (!opts || boardUI.preview) return; // preview waits for Confirm / Cancel
-    if (!canMoveNow()) return;
+    if (!canMoveNow()) {
+      // Premove (low time, opponent's turn): queue one move.
+      if (!opts.premoveColor) return;
+      var pPiece = opts.state.board[sq];
+      var pOwn = pPiece && pieceColor(pPiece) === opts.premoveColor;
+      if (boardUI.selected != null && sq !== boardUI.selected) {
+        var flipped = Object.assign({}, opts.state,
+          { turn: opts.premoveColor, ep: null });
+        var dests = legalMoves(flipped, boardUI.selected)
+          .filter(function (m) { return m.to === sq; });
+        if (dests.length) {
+          var fromSq = boardUI.selected;
+          boardUI.selected = null;
+          if (opts.onPremove) opts.onPremove(fromSq, sq);
+          return;
+        }
+      }
+      boardUI.selected = pOwn && boardUI.selected !== sq ? sq : null;
+      refreshBoard();
+      return;
+    }
     var state = opts.state;
     var piece = state.board[sq];
     var isOwn = piece && pieceColor(piece) === state.turn;
@@ -494,7 +523,21 @@
     var opts = boardUI.current;
 
     if (!boardUI.preview) {
+      if (opts && opts.premove) {
+        slot.innerHTML = '<div class="confirm-hint premove-hint">Premove set: ' +
+          esc(squareName(opts.premove.from)) + ' → ' + esc(squareName(opts.premove.to)) +
+          ' — it plays the instant your turn starts (costs 0.1s). ' +
+          '<button type="button" class="big-btn btn-ghost" id="cancel-premove-btn">Cancel</button></div>';
+        var cp = $('#cancel-premove-btn', slot);
+        if (cp) cp.addEventListener('click', function () {
+          if (opts.onCancelPremove) opts.onCancelPremove();
+        });
+        return;
+      }
       var hint = '';
+      if (opts && opts.premoveColor && !canMoveNow()) {
+        hint = 'Low on time — you can premove: tap a piece and where it should go.';
+      }
       if (opts && opts.movable && canMoveNow()) {
         var instantNow = false;
         try { instantNow = !!(opts.instantMove && opts.instantMove()); } catch (e) {}
@@ -1996,7 +2039,10 @@
     var instantNow = myMs != null && myMs < 30000;
     if (instantNow !== S.online._instantHint && !boardUI.preview) {
       S.online._instantHint = instantNow;
-      drawConfirmBar();
+      // Re-render so premove unlocks the moment the clock goes red,
+      // even mid-opponent-turn. Guarded to the crossing only.
+      if (boardUI.selected == null) renderOnline();
+      else drawConfirmBar();
     }
     // Reveal the Claim win button once the opponent has been gone 2 minutes.
     if (S.online.opponentAwaySince &&
@@ -2039,6 +2085,33 @@
     var finished = game.status === 'finished';
     var waiting = game.status === 'waiting';
     var myTurn = !finished && !waiting && game.turn === myColor;
+
+    // Premove execution: the instant our turn starts, play the queued
+    // move if it is still legal; otherwise cancel it (Chess.com rules).
+    if (S.online.premove && S.online.premove.gameId !== game.id) {
+      S.online.premove = null;
+    }
+    if (myTurn && S.online.premove) {
+      var pm = S.online.premove;
+      S.online.premove = null;
+      var pmPos = parseFEN(game.fen);
+      var pmMove = null;
+      if (pmPos) {
+        legalMoves(pmPos, pm.from).forEach(function (m) {
+          if (m.to === pm.to &&
+              (!m.promotion || String(m.promotion).toLowerCase() === 'q')) pmMove = m;
+        });
+      }
+      if (pmMove) {
+        onlineSend({
+          type: 'move', gameId: game.id, from: pm.from, to: pm.to,
+          promotion: pmMove.promotion || undefined, premove: true
+        });
+      } else {
+        toast('Premove cancelled — that move is no longer legal.');
+      }
+    }
+    if (finished) S.online.premove = null;
     S.online.displayGameId = game.id;
 
     var banner;
@@ -2126,6 +2199,18 @@
       instantMove: function () {
         var ms = onlineClockMs(game, myColor);
         return myTurn && ms != null && ms < 30000;
+      },
+      premoveColor: (!myTurn && !finished && !waiting &&
+        onlineClockMs(game, myColor) != null &&
+        onlineClockMs(game, myColor) < 30000) ? myColor : null,
+      premove: S.online.premove,
+      onPremove: function (from, to) {
+        S.online.premove = { gameId: game.id, from: from, to: to };
+        renderOnline();
+      },
+      onCancelPremove: function () {
+        S.online.premove = null;
+        renderOnline();
       },
       lastMove: game.lastMove || null,
       hintSq: null,

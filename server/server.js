@@ -822,10 +822,23 @@ function handleMove(socket, room, player, msg) {
   try { san = chess.moveToSAN(game.state, move); } catch (_) { san = `${from}-${to}`; }
 
   // Deduct elapsed time from the mover and switch the running clock.
+  // Premove rule (copied from Chess.com): a premove costs at least
+  // 0.1 seconds, and you need more than 0.1s left for it to count.
   const t = now();
   if (game.clockRunning && game.clocksMs[game.clockRunning] !== null) {
+    let elapsed = t - game.clockUpdatedAt;
+    if (msg.premove) {
+      const remaining = game.clocksMs[game.clockRunning] - elapsed;
+      if (remaining <= 100) {
+        game.clocksMs[game.clockRunning] = Math.max(0, remaining);
+        flagFall(room, game);
+        broadcast(room);
+        return sendError(socket, 'time out');
+      }
+      elapsed = Math.max(elapsed, 100);
+    }
     game.clocksMs[game.clockRunning] = Math.max(
-      0, game.clocksMs[game.clockRunning] - (t - game.clockUpdatedAt)
+      0, game.clocksMs[game.clockRunning] - elapsed
     );
   }
   game.clockUpdatedAt = t;
