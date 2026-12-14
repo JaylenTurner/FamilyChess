@@ -50,6 +50,22 @@
     return null;
   }
 
+  // Board colour themes (2026-12-14). The actual square colours live in
+  // style.css under html[data-board-theme="..."]; this just remembers the
+  // choice on this device and applies it everywhere (games, replay, puzzles).
+  var BOARD_THEMES = [
+    { id: 'green',  name: 'Green',  note: 'the classic club board', light: '#eeeed2', dark: '#769656' },
+    { id: 'brown',  name: 'Brown',  note: 'warm wooden board',      light: '#f0d9b5', dark: '#b58863' },
+    { id: 'purple', name: 'Purple', note: 'royal purple board',     light: '#ece5f5', dark: '#8b6cc9' },
+    { id: 'blue',   name: 'Blue',   note: 'calm blue board',        light: '#dbe7f3', dark: '#5b84b8' }
+  ];
+  function applyBoardTheme(id) {
+    var known = BOARD_THEMES.some(function (t) { return t.id === id; });
+    if (!known) id = 'green';
+    document.documentElement.setAttribute('data-board-theme', id);
+    return id;
+  }
+
   var toastTimer = null;
   function toast(message) {
     if (!toastEl) return;
@@ -125,6 +141,8 @@
     name: store('fc-name') || '',
     showCoords: store('fc-coords') !== 'off',
     turnAlert: store('fc-turn-alert') !== 'off',
+    boardTheme: store('fc-board-theme') || 'green', // green | brown | purple | blue
+    profileTab: 'record',        // record | settings (My Profile tabs)
     options: {
       mode: 'duel',
       timerSec: 600,           // 300 = 5 min, 600 = 10 min, 0 = no timer
@@ -652,6 +670,11 @@
   // board + confirm bar in the middle, side panel for moves and buttons.
   // Names/clocks/captured rows are filled by fillPlayerBars().
   function gameSkeletonHTML(turnBannerHTML, sidePanelHTML) {
+    // Turn banner disabled 2026-12-14 (Jaylen): it made the screen bounce
+    // when moves came fast. Callers now pass '' and the green board border
+    // + sound/buzz say "your turn". The old banner-building code is kept
+    // commented out at each call site, and .turn-banner CSS is kept, so
+    // bringing it back is just un-commenting those blocks.
     return '<div class="game-layout">' +
       '<div class="board-col">' +
       turnBannerHTML +
@@ -968,6 +991,229 @@
     return serverUrl().replace(/^ws/, 'http').replace(/\/$/, '');
   }
 
+
+  /* ----------------------------------------------------------
+     Profile analytics (2026-12-14): overall record first, then
+     head-to-head cards, recent form, and a "More numbers" fold
+     (by colour, by game type, games per week). Pure CSS/SVG
+     charts — no libraries. Data comes from /api/profile
+     (totals + head-to-head matrix + myGames history); the
+     on-device fallback passes myGames=null and simply shows
+     fewer sections.
+     ---------------------------------------------------------- */
+
+  function pct(part, whole) {
+    return whole ? Math.round((part / whole) * 100) : 0;
+  }
+
+  // One stacked Won/Drew/Lost bar. Widths are shares of the total.
+  function wdlBarHTML(w, d, l, label) {
+    var total = w + d + l;
+    if (!total) return '';
+    function seg(n, cls, word) {
+      if (!n) return '';
+      return '<span class="wdl-seg ' + cls + '" style="width:' +
+        (n / total * 100) + '%" title="' + word + ' ' + n + '"></span>';
+    }
+    return '<div class="wdl-bar" role="img" aria-label="' + esc(label || '') +
+      'Won ' + w + ', drew ' + d + ', lost ' + l + '">' +
+      seg(w, 'wdl-w', 'Won') + seg(d, 'wdl-d', 'Drew') + seg(l, 'wdl-l', 'Lost') +
+      '</div>';
+  }
+
+  // Donut of Won/Drew/Lost with the win rate in the middle.
+  function wdlDonutHTML(w, d, l) {
+    var total = w + d + l;
+    var C = 2 * Math.PI * 52; // circumference, r=52 in a 130 viewBox
+    if (!total) {
+      return '<svg class="donut" viewBox="0 0 130 130" role="img" ' +
+        'aria-label="No games yet"><circle cx="65" cy="65" r="52" fill="none" ' +
+        'stroke="#ddd2b8" stroke-width="20"/></svg>';
+    }
+    var offset = 0;
+    function arc(n, color) {
+      if (!n) return '';
+      var len = n / total * C;
+      var out = '<circle cx="65" cy="65" r="52" fill="none" stroke="' + color +
+        '" stroke-width="20" stroke-dasharray="' + len.toFixed(1) + ' ' +
+        (C - len).toFixed(1) + '" stroke-dashoffset="' + (-offset).toFixed(1) + '"/>';
+      offset += len;
+      return out;
+    }
+    return '<svg class="donut" viewBox="0 0 130 130" role="img" aria-label="Won ' +
+      w + ', drew ' + d + ', lost ' + l + '">' +
+      '<g transform="rotate(-90 65 65)">' +
+      arc(w, '#2e9e4f') + arc(d, '#c98a2d') + arc(l, '#b3261e') + '</g>' +
+      '<text x="65" y="62" text-anchor="middle" class="donut-big">' +
+      pct(w, total) + '%</text>' +
+      '<text x="65" y="84" text-anchor="middle" class="donut-small">won</text></svg>';
+  }
+
+  function gameOutcome(g, me) {
+    if (!g.winnerDevice) return 'D';
+    return g.winnerDevice === me ? 'W' : 'L';
+  }
+
+  var MODE_WORDS = {
+    duel: '1 vs 1', koth: 'King of the Hill',
+    tournament: 'Tournament', roundrobin: 'League'
+  };
+
+  // totals {w,l,d}, vsRows [{name,w,l,d}], myGames (newest first) or null.
+  function profileAnalyticsHTML(totals, vsRows, myGames, me) {
+    var w = totals.w, l = totals.l, d = totals.d;
+    var games = w + l + d;
+    var html = '';
+
+    // 1) Overall — the headline, always first.
+    html += '<div class="overall-card">' + wdlDonutHTML(w, d, l) +
+      '<div class="overall-numbers">' +
+      '<div class="profile-totals overall-totals">' +
+      '<div><strong>' + w + '</strong><span>Wins</span></div>' +
+      '<div><strong>' + l + '</strong><span>Losses</span></div>' +
+      '<div><strong>' + d + '</strong><span>Draws</span></div></div>' +
+      '<p class="overall-sub">' + games + (games === 1 ? ' game' : ' games') +
+      (games ? ' · you win ' + pct(w, games) + '% of them' : '') + '</p>' +
+      wdlBarHTML(w, d, l, 'Overall: ') +
+      '<p class="wdl-legend"><span class="legend-dot wdl-w"></span>Won ' +
+      '<span class="legend-dot wdl-d"></span>Drew ' +
+      '<span class="legend-dot wdl-l"></span>Lost</p>' +
+      '</div></div>';
+
+    // 2) Recent form + streaks (needs game-by-game history).
+    var chrono = null;
+    if (myGames && myGames.length) {
+      chrono = myGames.slice().sort(function (a, b) {
+        return String(a.playedAt || '').localeCompare(String(b.playedAt || '')) ||
+          (a.id || 0) - (b.id || 0);
+      });
+      var last10 = chrono.slice(-10);
+      html += '<h3>Recent form</h3><div class="form-row" aria-label="Last ' +
+        last10.length + ' games, oldest to newest">' +
+        last10.map(function (g) {
+          var o = gameOutcome(g, me);
+          var word = o === 'W' ? 'Won' : (o === 'L' ? 'Lost' : 'Drew');
+          return '<span class="form-dot form-' + o.toLowerCase() + '" title="' +
+            word + '">' + o + '</span>';
+        }).join('') +
+        '<span class="muted form-note">oldest → newest</span></div>';
+
+      var streak = 0, bestWinStreak = 0, run = 0;
+      chrono.forEach(function (g) {
+        if (gameOutcome(g, me) === 'W') { run++; bestWinStreak = Math.max(bestWinStreak, run); }
+        else run = 0;
+      });
+      var lastOutcome = gameOutcome(chrono[chrono.length - 1], me);
+      for (var i = chrono.length - 1; i >= 0; i--) {
+        if (gameOutcome(chrono[i], me) === lastOutcome) streak++; else break;
+      }
+      var streakWord = lastOutcome === 'W' ? 'wins' : (lastOutcome === 'L' ? 'losses' : 'draws');
+      html += '<p class="muted">Current streak: <strong>' + streak + ' ' +
+        streakWord + '</strong> in a row · best win streak: <strong>' +
+        bestWinStreak + '</strong></p>';
+    }
+
+    // 3) Head-to-head, one friendly card per person.
+    if (vsRows.length) {
+      html += '<h3>Against each person</h3><div class="vs-list">' +
+        vsRows.map(function (r) {
+          var n = r.w + r.l + r.d;
+          return '<div class="vs-card"><div class="vs-head">' +
+            '<span class="vs-name">' + esc(r.name) + '</span>' +
+            '<span class="vs-score">You ' + r.w + ' – ' + r.l + ' Them' +
+            (r.d ? ' · ' + r.d + (r.d === 1 ? ' draw' : ' draws') : '') + '</span></div>' +
+            wdlBarHTML(r.w, r.d, r.l, 'Against ' + r.name + ': ') +
+            '<p class="vs-sub">' + n + (n === 1 ? ' game' : ' games') +
+            ' · you win ' + pct(r.w, n) + '%</p></div>';
+        }).join('') + '</div>';
+    } else if (!games) {
+      html += '<p class="muted">No finished online games yet. Play one with family ' +
+        'and the record book starts here.</p>';
+    }
+
+    // 4) More numbers, folded away so the page stays simple.
+    if (chrono && chrono.length) {
+      var asWhite = { w: 0, l: 0, d: 0 }, asBlack = { w: 0, l: 0, d: 0 };
+      var byMode = {}, moveTotal = 0, moveGames = 0;
+      chrono.forEach(function (g) {
+        var bucket = g.whiteDevice === me ? asWhite : asBlack;
+        var o = gameOutcome(g, me);
+        bucket[o === 'W' ? 'w' : (o === 'L' ? 'l' : 'd')]++;
+        var mode = MODE_WORDS[g.mode] || 'Other games';
+        byMode[mode] = byMode[mode] || { w: 0, l: 0, d: 0 };
+        byMode[mode][o === 'W' ? 'w' : (o === 'L' ? 'l' : 'd')]++;
+        if (g.moveCount) { moveTotal += g.moveCount; moveGames++; }
+      });
+      function splitRow(label, b) {
+        var n = b.w + b.l + b.d;
+        if (!n) return '';
+        return '<div class="split-row"><span class="split-label">' + esc(label) +
+          '</span><span class="split-bar">' + wdlBarHTML(b.w, b.d, b.l, label + ': ') +
+          '</span><span class="split-num">' + b.w + 'W ' + b.d + 'D ' + b.l + 'L</span></div>';
+      }
+      var more = '<h4>By colour</h4>' +
+        splitRow('As White', asWhite) + splitRow('As Black', asBlack) +
+        '<h4>By game type</h4>' +
+        Object.keys(byMode).map(function (m) { return splitRow(m, byMode[m]); }).join('');
+      if (moveGames) {
+        more += '<p class="muted">Your games last about <strong>' +
+          Math.round(moveTotal / moveGames) + ' moves</strong> on average.</p>';
+      }
+      // Games per week, last 8 weeks (this week on the right).
+      var now = new Date();
+      var monday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+      var weeks = [];
+      for (var k = 7; k >= 0; k--) {
+        var start = new Date(monday); start.setDate(start.getDate() - k * 7);
+        weeks.push({ start: start, n: 0 });
+      }
+      chrono.forEach(function (g) {
+        var t = new Date(g.playedAt);
+        if (isNaN(t)) return;
+        weeks.forEach(function (wk) {
+          var end = new Date(wk.start); end.setDate(end.getDate() + 7);
+          if (t >= wk.start && t < end) wk.n++;
+        });
+      });
+      var maxWeek = Math.max.apply(null, weeks.map(function (wk) { return wk.n; }).concat([1]));
+      more += '<h4>Games each week</h4><div class="week-chart" role="img" ' +
+        'aria-label="Games played in each of the last 8 weeks">' +
+        weeks.map(function (wk, idx) {
+          var label = idx === weeks.length - 1 ? 'this week'
+            : wk.start.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+          return '<div class="week-col"><span class="week-num">' + wk.n + '</span>' +
+            '<span class="week-bar" style="height:' +
+            Math.max(4, Math.round(wk.n / maxWeek * 64)) + 'px"></span>' +
+            '<span class="week-label">' + esc(label) + '</span></div>';
+        }).join('') + '</div>';
+      html += '<details class="analytics-more"><summary>More numbers</summary>' +
+        more + '</details>';
+    }
+    return html;
+  }
+
+  // Board-colour picker for the Settings tab.
+  function boardThemePickerHTML() {
+    return '<h3>Board colour</h3>' +
+      '<p class="muted">Pick the board you like best. It changes right away, ' +
+      'in every game on this device — family keep their own choice on theirs.</p>' +
+      '<div class="theme-grid" role="group" aria-label="Board colour">' +
+      BOARD_THEMES.map(function (t) {
+        var chosen = S.boardTheme === t.id;
+        return '<button type="button" class="theme-btn' + (chosen ? ' chosen' : '') +
+          '" data-action="board-theme" data-theme="' + t.id + '" aria-pressed="' +
+          chosen + '">' +
+          '<span class="theme-swatch" style="--sw-light:' + t.light +
+          ';--sw-dark:' + t.dark + '" aria-hidden="true"></span>' +
+          '<span class="theme-name">' + t.name +
+          (t.id === 'green' ? ' (default)' : '') + '</span>' +
+          '<span class="theme-note">' + t.note + '</span>' +
+          '<span class="theme-chosen">' + (chosen ? '✓ Chosen' : '') + '</span>' +
+          '</button>';
+      }).join('') + '</div>';
+  }
+
   // Central record book (Neon). Falls back to the on-device record
   // whenever the database is not set up or unreachable.
   function renderProfileCentral() {
@@ -1000,23 +1246,9 @@
         return { name: names[id] || 'Family', w: r.w, l: r.l, d: r.d };
       }).sort(function (a, b) { return (b.w + b.l + b.d) - (a.w + a.l + a.d); });
 
-      var html = '<div class="profile-totals">' +
-        '<div><strong>' + mine.wins + '</strong><span>Wins</span></div>' +
-        '<div><strong>' + mine.losses + '</strong><span>Losses</span></div>' +
-        '<div><strong>' + mine.draws + '</strong><span>Draws</span></div></div>';
-
-      if (vsRows.length) {
-        html += '<h3>Your head-to-head</h3>' +
-          '<table class="standings-table"><thead><tr><th>Against</th><th>Won</th>' +
-          '<th>Lost</th><th>Drew</th><th>Games</th></tr></thead><tbody>' +
-          vsRows.map(function (r) {
-            return '<tr><td>' + esc(r.name) + '</td><td>' + r.w + '</td><td>' + r.l +
-              '</td><td>' + r.d + '</td><td>' + (r.w + r.l + r.d) + '</td></tr>';
-          }).join('') + '</tbody></table>';
-      } else {
-        html += '<p class="muted">No finished online games yet. Play one with family ' +
-          'and the record book starts here.</p>';
-      }
+      var html = profileAnalyticsHTML(
+        { w: mine.wins, l: mine.losses, d: mine.draws }, vsRows,
+        data.myGames || null, me);
 
       var ranked = board.players.filter(function (p) { return p.games > 0; });
       if (ranked.length) {
@@ -1092,37 +1324,33 @@
     var tw = 0, tl = 0, td = 0;
     rows.forEach(function (r) { tw += r.w; tl += r.l; td += r.d; });
 
-    var body;
-    if (!rows.length) {
-      body = '<p class="muted">No finished online games on this device yet. ' +
-        'Play a game with family and your record will start building here — ' +
-        'win, lose, or draw, against each person.</p>';
-    } else {
-      body = '<div class="profile-totals">' +
-        '<div><strong>' + tw + '</strong><span>Wins</span></div>' +
-        '<div><strong>' + tl + '</strong><span>Losses</span></div>' +
-        '<div><strong>' + td + '</strong><span>Draws</span></div>' +
-        '</div>' +
-        '<table class="standings-table"><thead><tr><th>Against</th><th>Won</th>' +
-        '<th>Lost</th><th>Drew</th><th>Games</th></tr></thead><tbody>' +
-        rows.map(function (r) {
-          return '<tr><td>' + esc(r.name) + '</td><td>' + r.w + '</td><td>' + r.l +
-            '</td><td>' + r.d + '</td><td>' + (r.w + r.l + r.d) + '</td></tr>';
-        }).join('') + '</tbody></table>';
-    }
+    // On-device view first; the central record book replaces it when
+    // it answers (same layout, plus form/colour/week analytics).
+    var body = profileAnalyticsHTML({ w: tw, l: tl, d: td }, rows, null, null);
+    var onRecord = S.profileTab !== 'settings';
 
     appEl.innerHTML = topBarHTML() +
       '<div class="card"><h1 class="center">My Profile</h1>' +
+      '<div class="tabs" role="group" aria-label="Profile sections">' +
+      '<button type="button" class="tab-btn' + (onRecord ? ' active' : '') +
+      '" data-action="profile-tab" data-tab="record">My Record</button>' +
+      '<button type="button" class="tab-btn' + (!onRecord ? ' active' : '') +
+      '" data-action="profile-tab" data-tab="settings">Settings</button></div>' +
+      '<div id="profile-record-panel"' + (onRecord ? '' : ' class="hidden"') + '>' +
       '<p class="center muted">This profile lives on this device, so it stays yours ' +
       'no matter what name you type when you join a game. ' +
       'Each family member is tracked by their own device too, so the record ' +
       'stays right even if they change their name.</p>' +
-      '<div id="profile-body">' + body + '</div>' +
+      '<div id="profile-body">' + body + '</div></div>' +
+      '<div id="profile-settings-panel"' + (onRecord ? ' class="hidden"' : '') + '>' +
+      boardThemePickerHTML() + '</div>' +
       '<div class="btn-row" style="justify-content:center">' +
       '<button type="button" class="big-btn btn-secondary" data-action="go-home">Back to Home</button>' +
-      (rows.length
-        ? '<button type="button" class="big-btn btn-ghost" data-action="reset-profile">Reset my record</button>'
-        : '') +
+      // Reset button removed 2026-12-14 (Jaylen): stats resets are done
+      // by asking Milo, not from this screen. Old button kept commented:
+      // (rows.length
+      //   ? '<button type="button" class="big-btn btn-ghost" data-action="reset-profile">Reset my record</button>'
+      //   : '') +
       '</div></div>';
     window.scrollTo(0, 0);
     renderProfileCentral();
@@ -1645,7 +1873,8 @@
     o.awaitingJoin = false;
     if (clearSession !== false) store('fc-session', null);
     hideOverlay();
-    renderHome();
+    S.boardTheme = applyBoardTheme(S.boardTheme);
+  renderHome();
   }
 
   function createOnlineGame() {
@@ -2161,6 +2390,8 @@
     S.online._justPremoved = false;
     S.online.displayGameId = game.id;
 
+    // Turn banner removed 2026-12-14 — see gameSkeletonHTML. Old code kept:
+    /*
     var banner;
     if (finished) {
       banner = '<div class="turn-banner">Game over</div>';
@@ -2177,6 +2408,8 @@
       banner = '<div class="turn-banner">' +
         (game.check ? 'Check! ' : '') + 'Waiting for ' + esc(oppName) + '…</div>';
     }
+    */
+    var banner = '';
 
     var notices = reconnectBannerHTML();
     if (!finished && opponent && !opponent.connected && oppId) {
@@ -2237,7 +2470,8 @@
     function barFor(color, clockId) {
       var isMe = color === myColor;
       var name = isMe ? myName : oppName;
-      var sub = colorWord(color) + (isMe ? ' · you' : '');
+      var sub = colorWord(color) + (isMe ? ' · you' : '') +
+        (!finished && game.check && game.turn === color ? ' · Check!' : '');
       return playerBarHTML(name, sub, clockId, color, capturedFor(color));
     }
     $('#bar-top').innerHTML = barFor(topColor, 'clock-top');
@@ -2303,6 +2537,8 @@
         }).join('') + '</div>';
     }
 
+    // Turn banner removed 2026-12-14 — see gameSkeletonHTML. Old code kept:
+    /*
     var banner = '<div class="turn-banner">' +
       (selected
         ? esc(playerName(state, selected.whiteId)) + ' vs ' + esc(playerName(state, selected.blackId)) +
@@ -2312,6 +2548,8 @@
               ? ' — ' + esc(resultHeadline(state, selected))
               : ' — starting soon')
         : 'Waiting for the next game…') + '</div>';
+    */
+    var banner = '';
 
     var sidePanel =
       (selected ? '<div class="panel-card"><h3>Moves</h3>' + moveListHTML(selected.moves) + '</div>' : '') +
@@ -2557,6 +2795,9 @@
     else orientation = 'w';
     var topColor = orientation === 'w' ? 'b' : 'w';
 
+    // Turn banner removed 2026-12-14 — see gameSkeletonHTML. The green
+    // border + sound/buzz still say "your turn". Old code kept:
+    /*
     var banner;
     if (local.over) {
       banner = '<div class="turn-banner">Game over</div>';
@@ -2572,15 +2813,19 @@
             ? '<div class="turn-sub">Computer played ' + esc(lastLocalSan) + '</div>' : '') +
           '</div>'
         : '<div class="turn-banner">Waiting for the computer…</div>';
-      // Same unmissable alert as online, once per computer reply.
-      if (!local.over && state.turn === local.playerColor &&
-          local._alertedAt !== local.moves.length && local.moves.length > 0) {
-        local._alertedAt = local.moves.length;
-        turnAlert();
-      }
     } else {
       banner = '<div class="turn-banner your-turn">' + (status.check ? 'Check! ' : '') +
         colorWord(state.turn) + ' to move — ' + esc(local.names[state.turn]) + '</div>';
+    }
+    */
+    var banner = '';
+    // Same unmissable alert as online, once per computer reply.
+    // (Kept live when the banner was removed — sound/buzz stay.)
+    if (local.kind === 'computer' && !local.over &&
+        state.turn === local.playerColor &&
+        local._alertedAt !== local.moves.length && local.moves.length > 0) {
+      local._alertedAt = local.moves.length;
+      turnAlert();
     }
 
     var notices = '';
@@ -2614,6 +2859,7 @@
       var diff = color === 'w' ? cap.diff : -cap.diff;
       var sub = colorWord(color);
       if (local.kind === 'computer' && color === local.playerColor) sub += ' · you';
+      if (!local.over && status.check && state.turn === color) sub += ' · Check!';
       return playerBarHTML(local.names[color], sub, clockId, color,
         capturedRowHTML(list, color === 'w' ? 'b' : 'w', diff));
     }
@@ -3137,6 +3383,9 @@
         }
         break;
 
+      // 'reset-profile' removed 2026-12-14 (Jaylen): no reset button in
+      // the app any more — he asks Milo to reset stats instead. Old code:
+      /*
       case 'reset-profile':
         confirmDialog('Reset your record?',
           'This clears the wins, losses, and draws saved on this device. Family members keep their own records on their devices.',
@@ -3146,6 +3395,30 @@
             toast('Record reset. Fresh start!');
           });
         break;
+      */
+
+      case 'profile-tab':
+        S.profileTab = btn.dataset.tab === 'settings' ? 'settings' : 'record';
+        renderProfile();
+        break;
+
+      case 'board-theme': {
+        S.boardTheme = applyBoardTheme(btn.dataset.theme);
+        store('fc-board-theme', S.boardTheme);
+        // Update the picker in place (no re-render, no flicker).
+        $$('.theme-btn').forEach(function (b) {
+          var chosen = b.dataset.theme === S.boardTheme;
+          b.classList.toggle('chosen', chosen);
+          b.setAttribute('aria-pressed', chosen);
+          var mark = b.querySelector('.theme-chosen');
+          if (mark) mark.textContent = chosen ? '✓ Chosen' : '';
+        });
+        var themeName = BOARD_THEMES.filter(function (t) {
+          return t.id === S.boardTheme;
+        })[0].name;
+        toast(themeName + ' board it is!');
+        break;
+      }
 
       case 'choose-mode': {
         readNameInput();

@@ -169,7 +169,31 @@ async function profileFor(deviceId, name) {
   const me = await upsertPlayer(deviceId, name);
   if (!me) return null;
   const board = await leaderboard();
-  return { profileCode: me.profile_code, name: me.name, board };
+  // Additive (2026-12-14): my own game-by-game history, newest first,
+  // for profile analytics (recent form, streaks, by colour/mode/week).
+  // Older clients ignore it. Capped — a family record book is small.
+  let myGames = [];
+  try {
+    const rows = await sql`
+      SELECT id, white_device, black_device, white_name, black_name,
+             winner_device, result, reason, mode, played_at,
+             COALESCE(jsonb_array_length(moves), 0) AS move_count
+      FROM games
+      WHERE white_device = ${deviceId} OR black_device = ${deviceId}
+      ORDER BY played_at DESC, id DESC
+      LIMIT 500`;
+    myGames = rows.map((g) => ({
+      id: Number(g.id),
+      whiteDevice: g.white_device, blackDevice: g.black_device,
+      whiteName: g.white_name, blackName: g.black_name,
+      winnerDevice: g.winner_device, result: g.result, reason: g.reason,
+      mode: g.mode, playedAt: g.played_at,
+      moveCount: Number(g.move_count) || 0,
+    }));
+  } catch (err) {
+    console.error('db: myGames failed:', err.message);
+  }
+  return { profileCode: me.profile_code, name: me.name, board, myGames };
 }
 
 // Move a profile to a new device: games + identity follow the code.
