@@ -1252,15 +1252,62 @@
 
       var ranked = board.players.filter(function (p) { return p.games > 0; });
       if (ranked.length) {
+        // Everyone's head-to-head, built from the same matrix, so each
+        // leaderboard row can drop down into "how they did vs each person".
+        var vsByPlayer = {};
+        board.headToHead.forEach(function (r) {
+          [[r.white, r.black], [r.black, r.white]].forEach(function (pair) {
+            var who = pair[0], opp = pair[1];
+            if (!who || !opp) return;
+            vsByPlayer[who] = vsByPlayer[who] || {};
+            var rec = vsByPlayer[who][opp] || { w: 0, l: 0, d: 0 };
+            if (!r.winner) rec.d += r.n;
+            else if (r.winner === who) rec.w += r.n;
+            else rec.l += r.n;
+            vsByPlayer[who][opp] = rec;
+          });
+        });
+
         html += '<h3>Family leaderboard</h3>' +
-          '<table class="standings-table"><thead><tr><th>Player</th><th>Won</th>' +
-          '<th>Lost</th><th>Drew</th><th>Games</th></tr></thead><tbody>' +
-          ranked.map(function (p) {
-            return '<tr' + (p.deviceId === me ? ' class="me"' : '') + '><td>' +
-              esc(p.name) + (p.deviceId === me ? ' (you)' : '') + '</td><td>' + p.wins +
-              '</td><td>' + p.losses + '</td><td>' + p.draws + '</td><td>' + p.games +
-              '</td></tr>';
-          }).join('') + '</tbody></table>';
+          '<p class="muted">Tap a name to see how they have done against each person.</p>' +
+          '<div class="leaderboard">' +
+          ranked.map(function (p, idx) {
+            var mineRow = p.deviceId === me;
+            var oppRows = Object.keys(vsByPlayer[p.deviceId] || {}).map(function (id) {
+              var r = vsByPlayer[p.deviceId][id];
+              return { name: names[id] || 'Family', w: r.w, l: r.l, d: r.d,
+                you: id === me };
+            }).sort(function (a, b) {
+              return (b.w + b.l + b.d) - (a.w + a.l + a.d);
+            });
+            var breakdown = oppRows.length
+              ? oppRows.map(function (r) {
+                  var n = r.w + r.l + r.d;
+                  return '<div class="lb-vs-row"><div class="lb-vs-head">' +
+                    '<span>vs ' + esc(r.name) + (r.you ? ' (you)' : '') + '</span>' +
+                    '<span class="lb-vs-score">' + esc(p.name) + ' ' + r.w +
+                    ' – ' + r.l + ' ' + esc(r.name) +
+                    (r.d ? ' · ' + r.d + (r.d === 1 ? ' draw' : ' draws') : '') +
+                    '</span></div>' +
+                    wdlBarHTML(r.w, r.d, r.l,
+                      p.name + ' against ' + r.name + ': ') +
+                    '<p class="vs-sub">' + n + (n === 1 ? ' game' : ' games') +
+                    ' · wins ' + pct(r.w, n) + '%</p></div>';
+                }).join('')
+              : '<p class="muted">No games against anyone yet.</p>';
+            return '<details class="lb-row' + (mineRow ? ' me' : '') + '">' +
+              '<summary class="lb-summary" aria-label="Show ' + esc(p.name) +
+              ' breakdown against each person">' +
+              '<span class="lb-rank">' + (idx + 1) + '</span>' +
+              '<span class="lb-name">' + esc(p.name) + (mineRow ? ' (you)' : '') +
+              '<span class="lb-chevron" aria-hidden="true">▾</span></span>' +
+              '<span class="lb-record">' + p.wins + 'W · ' + p.losses + 'L · ' +
+              p.draws + 'D</span>' +
+              '<span class="lb-games">' + p.games +
+              (p.games === 1 ? ' game' : ' games') + '</span>' +
+              '</summary>' +
+              '<div class="lb-breakdown">' + breakdown + '</div></details>';
+          }).join('') + '</div>';
       }
 
       if (board.recent && board.recent.length) {
