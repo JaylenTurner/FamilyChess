@@ -144,6 +144,30 @@ async function leaderboard() {
     SELECT id, white_name, black_name, winner_device, white_device, black_device,
            result, reason, mode, played_at
     FROM games ORDER BY played_at DESC LIMIT 15`;
+  // Additive (2026-12-15): per-player record in each game mode
+  // (duel/koth/tournament/roundrobin), so the leaderboard dropdown can
+  // show who has won how many of each. Older clients ignore it.
+  let modeStats = [];
+  try {
+    const rows = await sql`
+      SELECT p.device_id, g.mode,
+        COUNT(g.id) FILTER (WHERE g.winner_device = p.device_id) AS wins,
+        COUNT(g.id) FILTER (WHERE g.winner_device IS NOT NULL
+                              AND g.winner_device <> p.device_id) AS losses,
+        COUNT(g.id) FILTER (WHERE g.winner_device IS NULL) AS draws,
+        COUNT(g.id) AS games
+      FROM players p
+      JOIN games g
+        ON g.white_device = p.device_id OR g.black_device = p.device_id
+      GROUP BY p.device_id, g.mode`;
+    modeStats = rows.map((r) => ({
+      deviceId: r.device_id, mode: r.mode,
+      wins: Number(r.wins), losses: Number(r.losses),
+      draws: Number(r.draws), games: Number(r.games),
+    }));
+  } catch (err) {
+    console.error('db: modeStats failed:', err.message);
+  }
   return {
     players: players.map((p) => ({
       deviceId: p.device_id, name: p.name,
@@ -154,6 +178,7 @@ async function leaderboard() {
       white: r.white_device, black: r.black_device,
       winner: r.winner_device, n: Number(r.n),
     })),
+    modeStats,
     recent: recent.map((g) => ({
       id: Number(g.id),
       whiteName: g.white_name, blackName: g.black_name,

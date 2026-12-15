@@ -1056,7 +1056,7 @@
 
   var MODE_WORDS = {
     duel: '1 vs 1', koth: 'King of the Hill',
-    tournament: 'Tournament', roundrobin: 'League'
+    tournament: 'Tournament', roundrobin: 'Round Robin'
   };
 
   // totals {w,l,d}, vsRows [{name,w,l,d}], myGames (newest first) or null.
@@ -1268,8 +1268,17 @@
           });
         });
 
+        // Everyone's record in each game mode (1 vs 1, King of the Hill,
+        // Tournament, Round Robin), for the same dropdown.
+        var modesByPlayer = {};
+        (board.modeStats || []).forEach(function (r) {
+          modesByPlayer[r.deviceId] = modesByPlayer[r.deviceId] || {};
+          modesByPlayer[r.deviceId][r.mode || 'other'] = r;
+        });
+
         html += '<h3>Family leaderboard</h3>' +
-          '<p class="muted">Tap a name to see how they have done against each person.</p>' +
+          '<p class="muted">Tap a name to see how they have done against ' +
+          'each person and in each game mode.</p>' +
           '<div class="leaderboard">' +
           ranked.map(function (p, idx) {
             var mineRow = p.deviceId === me;
@@ -1295,6 +1304,28 @@
                     ' · wins ' + pct(r.w, n) + '%</p></div>';
                 }).join('')
               : '<p class="muted">No games against anyone yet.</p>';
+            var modeOrder = ['duel', 'koth', 'tournament', 'roundrobin'];
+            var myModes = modesByPlayer[p.deviceId] || {};
+            var modeRows = modeOrder.concat(
+              Object.keys(myModes).filter(function (m) {
+                return modeOrder.indexOf(m) === -1;
+              })).filter(function (m) { return myModes[m]; })
+              .map(function (m) {
+                var r = myModes[m];
+                var label = MODE_WORDS[m] || 'Other games';
+                return '<div class="lb-vs-row"><div class="lb-vs-head">' +
+                  '<span>' + esc(label) + '</span>' +
+                  '<span class="lb-vs-score">' + r.wins + 'W · ' + r.losses +
+                  'L · ' + r.draws + 'D</span></div>' +
+                  wdlBarHTML(r.wins, r.draws, r.losses,
+                    p.name + ' in ' + label + ': ') +
+                  '<p class="vs-sub">' + r.games +
+                  (r.games === 1 ? ' game' : ' games') +
+                  ' · wins ' + pct(r.wins, r.games) + '%</p></div>';
+              }).join('');
+            if (modeRows) {
+              breakdown += '<h4 class="lb-mode-head">By game mode</h4>' + modeRows;
+            }
             return '<details class="lb-row' + (mineRow ? ' me' : '') + '">' +
               '<summary class="lb-summary" aria-label="Show ' + esc(p.name) +
               ' breakdown against each person">' +
