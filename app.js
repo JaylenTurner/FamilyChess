@@ -2754,6 +2754,7 @@
       headline: '',
       thinking: false,
       drawOfferBy: null,
+      timeRequestBy: null,
       message: '',
       flipPass: o.flipPass,
       token: (S.local ? S.local.token + 1 : 1)
@@ -2799,6 +2800,7 @@
     local.headline = headline;
     local.thinking = false;
     local.drawOfferBy = null;
+    local.timeRequestBy = null;
     renderLocal();
   }
 
@@ -2928,6 +2930,16 @@
         '<button type="button" class="big-btn btn-secondary" data-action="local-draw-decline">Keep playing</button>' +
         '</div></div>';
     }
+    if (!local.over && local.kind === 'pass' && local.timeRequestBy) {
+      var timeOther = local.timeRequestBy === 'w' ? 'b' : 'w';
+      notices += '<div class="banner info"><strong>' + esc(local.names[local.timeRequestBy]) +
+        ' asks for +2 minutes</strong> on their clock. ' + esc(local.names[timeOther]) +
+        ', what do you say?' +
+        '<div class="btn-row">' +
+        '<button type="button" class="big-btn btn-primary" data-action="local-time-accept">Give +2 minutes</button>' +
+        '<button type="button" class="big-btn btn-secondary" data-action="local-time-decline">Decline</button>' +
+        '</div></div>';
+    }
 
     var resultBanner = '';
     if (local.over) {
@@ -2969,6 +2981,10 @@
       (local.over ? '' :
         '<div class="btn-row">' +
         '<button type="button" class="big-btn btn-secondary" data-action="local-draw-offer">Offer draw</button>' +
+        (local.timerSec
+          ? '<button type="button" class="big-btn btn-secondary" data-action="local-time-request"' +
+            (local.timeRequestBy ? ' disabled' : '') + '>+2 minutes</button>'
+          : '') +
         '<button type="button" class="big-btn btn-danger" data-action="local-resign">Resign</button>' +
         '</div>') +
       '</div>';
@@ -3678,6 +3694,44 @@
         if (S.local) {
           S.local.drawOfferBy = null;
           S.local.message = 'Draw declined — play on!';
+          renderLocal();
+        }
+        break;
+
+      case 'local-time-request': {
+        if (!S.local || S.local.over || !S.local.clocksMs) break;
+        settleLocalClock();
+        if (!S.local || S.local.over) break;
+        if (S.local.kind === 'computer') {
+          // The computer is a good sport: it always says yes, so the
+          // button can be tested here exactly as it works online.
+          S.local.clocksMs[S.local.playerColor] += 120000;
+          S.local.message = 'The computer gave you +2 minutes. Good sport!';
+          renderLocal();
+        } else if (!S.local.timeRequestBy) {
+          S.local.timeRequestBy = S.local.state.turn;
+          renderLocal();
+        }
+        break;
+      }
+
+      case 'local-time-accept':
+        if (S.local && S.local.timeRequestBy && S.local.clocksMs) {
+          settleLocalClock();
+          if (S.local && !S.local.over) {
+            S.local.clocksMs[S.local.timeRequestBy] += 120000;
+            S.local.message = '2 minutes added to ' +
+              S.local.names[S.local.timeRequestBy] + "'s clock.";
+            S.local.timeRequestBy = null;
+            renderLocal();
+          }
+        }
+        break;
+
+      case 'local-time-decline':
+        if (S.local) {
+          S.local.timeRequestBy = null;
+          S.local.message = '+2 minutes declined — play on!';
           renderLocal();
         }
         break;
