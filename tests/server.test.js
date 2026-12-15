@@ -538,6 +538,131 @@ async function testDuelSpectator() {
 }
 
 
+
+async function testTimeRequest() {
+  console.log('\n9. +2 minutes time request');
+  const alice = await makeClient('Alice');
+  const bob = await makeClient('Bob');
+  const grandpa = await makeClient('Grandpa');
+  try {
+    const code = await createRoom(alice, 'duel', { timerSec: 300, color: 'white', chess960: false, handicap: 'none' });
+    await joinRoom(bob, code);
+    await alice.waitFor((st) => st.phase === 'playing' && activeGame(st), 'duel active');
+    await joinRoom(grandpa, code); // spectator
+    const game = activeGame(alice.state);
+    assert(game.timeRequestBy === null, 'no time request at start');
+    assert(game.clocksMs.w === 300000 && game.clocksMs.b === 300000, 'clocks start at 300s');
+
+    // Spectator cannot ask for time.
+    grandpa.send({ type: 'timeRequest', gameId: game.id });
+    await grandpa.waitForError('not in this game', 'spectator time request rejected');
+    assert(true, 'spectator time request rejected');
+
+    // Alice asks; Bob sees it pending.
+    alice.send({ type: 'timeRequest', gameId: game.id });
+    let st = await bob.waitFor((x) => activeGame(x) && activeGame(x).timeRequestBy === alice.playerId,
+      'time request visible to opponent');
+    assert(!!st, 'time request broadcast');
+
+    // Duplicate + counter-request + self-accept all rejected while pending.
+    alice.send({ type: 'timeRequest', gameId: game.id });
+    await alice.waitForError('already asked', 'duplicate time request rejected');
+    assert(true, 'duplicate time request rejected');
+    bob.send({ type: 'timeRequest', gameId: game.id });
+    await bob.waitForError('answer their time request first', 'counter-request rejected');
+    assert(true, 'counter-request while pending rejected');
+    alice.send({ type: 'timeAccept', gameId: game.id });
+    await alice.waitForError('no time request to accept', 'self-accept rejected');
+    assert(true, 'requester cannot accept own request');
+
+    // Request stays pending across a move.
+    alice.send({ type: 'move', gameId: game.id, from: 12, to: 28 }); // e4
+    st = await bob.waitFor((x) => activeGame(x) && activeGame(x).moves.length === 1,
+      'e4 played with request pending');
+    assert(activeGame(st).timeRequestBy === alice.playerId, 'request survives a move');
+
+    // Bob accepts: exactly +120s to Alice only.
+    const beforeW = activeGame(bob.state).clocksMs.w;
+    const beforeB = activeGame(bob.state).clocksMs.b;
+    bob.send({ type: 'timeAccept', gameId: game.id });
+    st = await alice.waitFor((x) => activeGame(x) && activeGame(x).timeRequestBy === null &&
+      activeGame(x).timeNotice && activeGame(x).timeNotice.kind === 'accepted', 'time accepted');
+    assert(activeGame(st).clocksMs.w === beforeW + 120000,
+      `accept adds exactly 120s to requester (${beforeW} -> ${activeGame(st).clocksMs.w})`);
+    assert(activeGame(st).clocksMs.b === beforeB, 'accept leaves opponent clock untouched');
+    assert(activeGame(st).timeNotice.requesterId === alice.playerId, 'notice names the requester');
+
+    // Bob asks while his own clock is running; Alice accepts.
+    bob.send({ type: 'timeRequest', gameId: game.id });
+    await alice.waitFor((x) => activeGame(x) && activeGame(x).timeRequestBy === bob.playerId,
+      'bob request visible');
+    const runBeforeB = activeGame(alice.state).clocksMs.b;
+    const runBeforeW = activeGame(alice.state).clocksMs.w;
+    alice.send({ type: 'timeAccept', gameId: game.id });
+    st = await bob.waitFor((x) => activeGame(x) && activeGame(x).timeRequestBy === null &&
+      activeGame(x).timeNotice && activeGame(x).timeNotice.seq === 2, 'running-clock accept');
+    assert(activeGame(st).clocksMs.b === runBeforeB + 120000,
+      'accept while clock running adds exactly 120s to stored clock');
+    assert(activeGame(st).clocksMs.w === runBeforeW, 'running-clock accept leaves other clock untouched');
+
+    // Decline: no time added.
+    bob.send({ type: 'move', gameId: game.id, from: 52, to: 36 }); // e5
+    await alice.waitFor((x) => activeGame(x) && activeGame(x).moves.length === 2, 'e5 played');
+    alice.send({ type: 'timeRequest', gameId: game.id });
+    await bob.waitFor((x) => activeGame(x) && activeGame(x).timeRequestBy === alice.playerId,
+      'second alice request visible');
+    const decBeforeW = activeGame(bob.state).clocksMs.w;
+    const decBeforeB = activeGame(bob.state).clocksMs.b;
+    bob.send({ type: 'timeDecline', gameId: game.id });
+    st = await alice.waitFor((x) => activeGame(x) && activeGame(x).timeRequestBy === null &&
+      activeGame(x).timeNotice && activeGame(x).timeNotice.kind === 'declined', 'time declined');
+    assert(activeGame(st).clocksMs.w === decBeforeW && activeGame(st).clocksMs.b === decBeforeB,
+      'decline adds no time');
+
+    // Cancel by the requester.
+    alice.send({ type: 'timeRequest', gameId: game.id });
+    await bob.waitFor((x) => activeGame(x) && activeGame(x).timeRequestBy === alice.playerId,
+      'third alice request visible');
+    alice.send({ type: 'timeCancel', gameId: game.id });
+    st = await bob.waitFor((x) => activeGame(x) && activeGame(x).timeRequestBy === null &&
+      activeGame(x).timeNotice && activeGame(x).timeNotice.kind === 'cancelled', 'time cancelled');
+    assert(!!st, 'requester can cancel');
+
+    // Finishing the game clears a pending request; rematch resets it.
+    bob.send({ type: 'timeRequest', gameId: game.id });
+    await alice.waitFor((x) => activeGame(x) && activeGame(x).timeRequestBy === bob.playerId,
+      'bob request before resign visible');
+    alice.send({ type: 'resign', gameId: game.id });
+    st = await bob.waitFor((x) => x.phase === 'finished', 'game finished with request pending');
+    assert(st.games[st.games.length - 1].timeRequestBy === null,
+      'pending request cleared on finish');
+    alice.send({ type: 'rematch' });
+    bob.send({ type: 'rematch' });
+    st = await alice.waitFor((x) => x.phase === 'playing' && activeGame(x) &&
+      activeGame(x).id !== game.id, 'rematch game active');
+    assert(activeGame(st).timeRequestBy === null && activeGame(st).timeNotice === null,
+      'rematch starts with no time request or notice');
+  } finally {
+    alice.close(); bob.close(); grandpa.close();
+  }
+
+  // No-clock game: server rejects.
+  const carol = await makeClient('Carol');
+  const dave = await makeClient('Dave');
+  try {
+    const code = await createRoom(carol, 'duel', { timerSec: 0, color: 'white', chess960: false, handicap: 'none' });
+    await joinRoom(dave, code);
+    await carol.waitFor((st) => st.phase === 'playing' && activeGame(st), 'no-clock duel active');
+    const game = activeGame(carol.state);
+    carol.send({ type: 'timeRequest', gameId: game.id });
+    await carol.waitForError('no clock', 'no-clock time request rejected');
+    assert(true, 'no-clock time request rejected');
+    assert(activeGame(carol.state).timeRequestBy === null, 'no pending request in no-clock game');
+  } finally {
+    carol.close(); dave.close();
+  }
+}
+
 async function main() {
   const serverPath = path.join(__dirname, '..', 'server', 'server.js');
   const child = spawn(process.execPath, [serverPath], {
@@ -551,7 +676,7 @@ async function main() {
     await waitForServer(child);
     console.log('health check GET / -> ok');
 
-    const tests = [testDuel, testKoth, testTournament, testRoundRobin, testReconnect, testClaimForfeit, testExtras, testDuelSpectator];
+    const tests = [testDuel, testKoth, testTournament, testRoundRobin, testReconnect, testClaimForfeit, testExtras, testDuelSpectator, testTimeRequest];
     for (const t of tests) {
       try {
         await t();

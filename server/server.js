@@ -174,6 +174,8 @@ function createGame(room, { label, round = null, whiteId, blackId, slot = null }
     reason: null,
     winnerId: null,
     drawOfferBy: null,
+    timeRequestBy: null, // +2 minutes request pending (player id)
+    timeNotice: null, // last time-request outcome {kind, requesterId, seq}
     chess960,
     startFen: chess.toFEN(state),
     check: false,
@@ -224,6 +226,8 @@ function snapshot(room) {
       reason: g.reason,
       winnerId: g.winnerId,
       drawOfferBy: g.drawOfferBy,
+      timeRequestBy: g.timeRequestBy || null,
+      timeNotice: g.timeNotice ? { ...g.timeNotice } : null,
       chess960: g.chess960,
       startFen: g.startFen || null,
       check: g.check,
@@ -337,6 +341,7 @@ function finishGame(room, game, result, reason) {
   game.result = result;
   game.reason = reason || null;
   game.drawOfferBy = null;
+  game.timeRequestBy = null;
   game.winnerId = result === '1-0' ? game.whiteId
     : result === '0-1' ? game.blackId : null;
   recordStats(room, game);
@@ -903,6 +908,90 @@ function handleDrawDecline(socket, room, player, msg) {
   }
 }
 
+
+// "+2 minutes" (Jaylen, 2026-12-14): a seated player asks for two extra
+// minutes on their own clock; the opponent accepts or declines. The
+// request stays pending across moves (clock pressure is the point) and
+// clears when answered, cancelled, or the game finishes.
+const TIME_REQUEST_MS = 120000;
+
+function setTimeNotice(game, kind, requesterId) {
+  const seq = (game.timeNotice ? game.timeNotice.seq : 0) + 1;
+  game.timeNotice = { kind, requesterId, seq };
+}
+
+// True (and game finished) if the running clock has already flagged, so
+// a time request can never resurrect a game that is already over on time.
+function flagIfExpired(room, game) {
+  if (!clockExpired(game)) return false;
+  flagFall(room, game);
+  broadcast(room);
+  return true;
+}
+
+function handleTimeRequest(socket, room, player, msg) {
+  const game = findPlayerGame(socket, room, player, msg.gameId);
+  if (!game) return;
+  if (game.status !== 'active') return sendError(socket, 'game is not active');
+  if (!room.options.timerSec || game.clocksMs.w === null || game.clocksMs.b === null) {
+    return sendError(socket, 'this game has no clock');
+  }
+  if (game.timeRequestBy) {
+    return sendError(socket, game.timeRequestBy === player.id
+      ? 'you already asked for more time'
+      : 'answer their time request first');
+  }
+  if (flagIfExpired(room, game)) return sendError(socket, 'time out');
+  game.timeRequestBy = player.id;
+  broadcast(room);
+}
+
+function handleTimeAccept(socket, room, player, msg) {
+  const game = findPlayerGame(socket, room, player, msg.gameId);
+  if (!game) return;
+  if (game.status !== 'active') return sendError(socket, 'game is not active');
+  if (!game.timeRequestBy || game.timeRequestBy === player.id) {
+    return sendError(socket, 'no time request to accept');
+  }
+  if (flagIfExpired(room, game)) return sendError(socket, 'time out');
+  const requesterId = game.timeRequestBy;
+  const requesterColor = game.whiteId === requesterId ? 'w' : 'b';
+  // Adding to the stored clock is correct even while it is running:
+  // elapsed time is only deducted from clockUpdatedAt on the next move
+  // (or freezeClock), so the requester gains exactly 2:00 of remaining
+  // time and clockUpdatedAt must NOT move.
+  game.clocksMs[requesterColor] += TIME_REQUEST_MS;
+  game.timeRequestBy = null;
+  setTimeNotice(game, 'accepted', requesterId);
+  broadcast(room);
+}
+
+function handleTimeDecline(socket, room, player, msg) {
+  const game = findPlayerGame(socket, room, player, msg.gameId);
+  if (!game) return;
+  if (game.status !== 'active') return sendError(socket, 'game is not active');
+  if (!game.timeRequestBy || game.timeRequestBy === player.id) {
+    return sendError(socket, 'no time request to decline');
+  }
+  if (flagIfExpired(room, game)) return sendError(socket, 'time out');
+  const requesterId = game.timeRequestBy;
+  game.timeRequestBy = null;
+  setTimeNotice(game, 'declined', requesterId);
+  broadcast(room);
+}
+
+function handleTimeCancel(socket, room, player, msg) {
+  const game = findPlayerGame(socket, room, player, msg.gameId);
+  if (!game) return;
+  if (game.status !== 'active') return sendError(socket, 'game is not active');
+  if (game.timeRequestBy !== player.id) {
+    return sendError(socket, 'you have no time request to cancel');
+  }
+  game.timeRequestBy = null;
+  setTimeNotice(game, 'cancelled', player.id);
+  broadcast(room);
+}
+
 function handleRematch(socket, room, player) {
   if (room.mode !== 'duel') return sendError(socket, 'rematch is duel only');
   if (room.phase !== 'finished') return sendError(socket, 'game is not finished');
@@ -1043,6 +1132,10 @@ wss.on('connection', (socket) => {
         case 'drawOffer': return handleDrawOffer(socket, room, player, msg);
         case 'drawAccept': return handleDrawAccept(socket, room, player, msg);
         case 'drawDecline': return handleDrawDecline(socket, room, player, msg);
+        case 'timeRequest': return handleTimeRequest(socket, room, player, msg);
+        case 'timeAccept': return handleTimeAccept(socket, room, player, msg);
+        case 'timeDecline': return handleTimeDecline(socket, room, player, msg);
+        case 'timeCancel': return handleTimeCancel(socket, room, player, msg);
         case 'rematch': return handleRematch(socket, room, player);
         case 'claimForfeit': return handleClaimForfeit(socket, room, player, msg);
         case 'leave': return handleLeave(socket, room, player);

@@ -2478,6 +2478,44 @@
     } else if (!finished && game.drawOfferBy === me) {
       notices += '<div class="banner info">Draw offer sent — waiting for ' + esc(oppName) + ' to answer.</div>';
     }
+
+    // "+2 minutes" request (online only — the other person decides).
+    if (!finished && game.timeRequestBy && game.timeRequestBy !== me) {
+      notices += '<div class="banner info"><strong>' + esc(oppName) +
+        ' asks for +2 minutes</strong> on their clock.' +
+        '<div class="btn-row">' +
+        '<button type="button" class="big-btn btn-primary" data-action="time-accept" data-game="' + esc(game.id) + '">Give +2 minutes</button>' +
+        '<button type="button" class="big-btn btn-secondary" data-action="time-decline" data-game="' + esc(game.id) + '">Decline</button>' +
+        '</div></div>';
+    } else if (!finished && game.timeRequestBy === me) {
+      notices += '<div class="banner info">You asked for +2 minutes — ' +
+        esc(oppName) + ' is deciding…' +
+        '<div class="btn-row">' +
+        '<button type="button" class="big-btn btn-secondary" data-action="time-cancel" data-game="' + esc(game.id) + '">Cancel request</button>' +
+        '</div></div>';
+    }
+    // Toast once when a time request is answered (server stamps each
+    // outcome with a sequence number). First sight of a game just marks
+    // the current outcome as seen, so joining mid-game stays quiet.
+    if (game.timeNotice) {
+      var seenNotice = S.online._timeNoticeSeen;
+      if (!seenNotice || seenNotice.gameId !== game.id) {
+        S.online._timeNoticeSeen = { gameId: game.id, seq: game.timeNotice.seq };
+      } else if (game.timeNotice.seq !== seenNotice.seq) {
+        S.online._timeNoticeSeen = { gameId: game.id, seq: game.timeNotice.seq };
+        var reqName = game.timeNotice.requesterId === me ? myName : oppName;
+        if (game.timeNotice.kind === 'accepted') {
+          toast('2 minutes added to ' + reqName + "'s clock.");
+        } else if (game.timeNotice.kind === 'declined') {
+          toast(game.timeNotice.requesterId === me
+            ? oppName + ' declined the +2 minutes.'
+            : 'You declined the +2 minutes.');
+        } else if (game.timeNotice.kind === 'cancelled' &&
+                   game.timeNotice.requesterId !== me) {
+          toast(oppName + ' cancelled their +2 minutes request.');
+        }
+      }
+    }
     if (state.message) {
       notices += '<div class="banner info">' + esc(state.message) + '</div>';
     }
@@ -2502,6 +2540,10 @@
         :
         '<div class="btn-row">' +
         '<button type="button" class="big-btn btn-secondary" data-action="draw-offer" data-game="' + esc(game.id) + '">Offer draw</button>' +
+        (state.options && state.options.timerSec && game.clocksMs && game.clocksMs[myColor] != null
+          ? '<button type="button" class="big-btn btn-secondary" data-action="time-request" data-game="' + esc(game.id) + '"' +
+            (game.timeRequestBy ? ' disabled' : '') + '>+2 minutes</button>'
+          : '') +
         '<button type="button" class="big-btn btn-danger" data-action="resign-online" data-game="' + esc(game.id) + '">Resign</button>' +
         '</div>') +
       '<div class="btn-row"><button type="button" class="big-btn btn-ghost" data-action="leave-online">Leave game</button></div>' +
@@ -3556,6 +3598,26 @@
 
       case 'draw-decline':
         onlineSend({ type: 'drawDecline', gameId: resolveGameId(btn.dataset.game) });
+        break;
+
+      case 'time-request':
+        if (onlineSend({ type: 'timeRequest', gameId: resolveGameId(btn.dataset.game) })) {
+          toast('Asked for +2 minutes — waiting for them to decide.');
+        }
+        break;
+
+      case 'time-accept':
+        onlineSend({ type: 'timeAccept', gameId: resolveGameId(btn.dataset.game) });
+        break;
+
+      case 'time-decline':
+        onlineSend({ type: 'timeDecline', gameId: resolveGameId(btn.dataset.game) });
+        break;
+
+      case 'time-cancel':
+        if (onlineSend({ type: 'timeCancel', gameId: resolveGameId(btn.dataset.game) })) {
+          toast('Time request cancelled.');
+        }
         break;
 
       case 'claim-forfeit': {
