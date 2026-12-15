@@ -2528,8 +2528,6 @@
     }
 
     var sidePanel =
-      '<div class="panel-card"><h3>Moves</h3>' + moveListHTML(game.moves) + '</div>' +
-      modePanelHTML(state) +
       '<div class="panel-card"><h3>Game</h3>' +
       '<p class="muted">Code <strong>' + esc(state.code) + '</strong> · ' + esc(timerSummary(state)) +
       (game.chess960 ? ' · Chess960' : '') + '</p>' +
@@ -2547,7 +2545,9 @@
         '<button type="button" class="big-btn btn-danger" data-action="resign-online" data-game="' + esc(game.id) + '">Resign</button>' +
         '</div>') +
       '<div class="btn-row"><button type="button" class="big-btn btn-ghost" data-action="leave-online">Leave game</button></div>' +
-      '</div>';
+      '</div>' +
+      '<div class="panel-card"><h3>Moves</h3>' + moveListHTML(game.moves) + '</div>' +
+      modePanelHTML(state);
 
     appEl.innerHTML = topBarHTML() + notices +
       (finished ? resultBannerHTML(state, game) : '') +
@@ -2971,7 +2971,6 @@
       : '';
 
     var sidePanel =
-      '<div class="panel-card"><h3>Moves</h3>' + moveListHTML(local.moves) + '</div>' +
       '<div class="panel-card"><h3>Game</h3>' +
       '<p class="muted">' + (local.kind === 'computer'
         ? 'Playing the computer · ' + esc(local.difficulty)
@@ -2987,7 +2986,8 @@
           : '') +
         '<button type="button" class="big-btn btn-danger" data-action="local-resign">Resign</button>' +
         '</div>') +
-      '</div>';
+      '</div>' +
+      '<div class="panel-card"><h3>Moves</h3>' + moveListHTML(local.moves) + '</div>';
 
     appEl.innerHTML = topBarHTML() + notices + resultBanner +
       gameSkeletonHTML(banner, sidePanel);
