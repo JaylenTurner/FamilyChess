@@ -832,6 +832,21 @@ function handleJoin(socket, msg) {
     return sendError(socket, 'That room is full — you can watch it instead.');
   }
 
+  // No playing yourself (Jaylen, 2026-12-25 — "Lee is playing Lee"):
+  // a seat is refused when someone with the same name (any capitalization)
+  // or the same device is already seated. Watching is still allowed.
+  if (!wantWatch) {
+    const joinName = sanitizeName(msg.name).toLowerCase();
+    const joinDevice = sanitizeDeviceId(msg.deviceId);
+    const clash = seatedPlayers(room).find((p) =>
+      p.name.toLowerCase() === joinName ||
+      (joinDevice && p.deviceId && p.deviceId === joinDevice));
+    if (clash) {
+      return sendError(socket,
+        `${clash.name} is already seated in this room — use a different name to play, or tap Watch.`);
+    }
+  }
+
   const player = addPlayer(room, msg.name, socket, wantWatch, msg.deviceId);
   bindSocket(socket, room, player);
 

@@ -697,6 +697,20 @@ async function testRoomsLobby() {
     assert(/Waiting/.test(room.status), `listing status waiting (got ${room.status})`);
     assert(room.timerSec === 600, 'listing shows timer');
 
+    // No playing yourself: same name (any capitalization) cannot take
+    // a second seat, but may still watch.
+    const twin = await makeClient('jaylen');
+    try {
+      twin.send({ type: 'join', code, name: twin.name, intent: 'join' });
+      await twin.waitForError('already seated', 'same-name join refused');
+      assert(true, 'same-name join refused (no playing yourself)');
+      await joinRoom(twin, code, 'watch');
+      assert(twin.state.players.find((pl) => pl.id === twin.playerId).spectator === true,
+        'same-name watcher may still watch');
+    } finally {
+      twin.close();
+    }
+
     await joinRoom(guest, code, 'join');
     rooms = await fetchRooms();
     room = rooms.find((r) => r.id === code);
