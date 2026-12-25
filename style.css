@@ -1032,11 +1032,13 @@ table.standings tr.me td { background: var(--green-soft); font-weight: 800; }
 .room-head {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
 }
-.room-title { flex: 1 1 auto; min-width: 0; }
+.room-title { flex: 1 1 220px; min-width: 0; }
 .room-status {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  max-width: 100%;
   background: var(--green-soft);
   color: var(--green-dark);
   border: 1px solid var(--green);
