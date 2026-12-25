@@ -7,10 +7,10 @@ you confirm.
 
 ## Game modes
 
-- **Play a Friend** — 1v1 online with a short room code. 5-minute,
+- **Play a Friend** — 1v1 online in a named room. 5-minute,
   10-minute, or no timer; pick your color; optional Chess960 (shuffled back
   rank) and clock handicap ("give them more time").
-- **King of the Hill** — everyone joins with one code and lines up. Winner
+- **King of the Hill** — everyone joins the room and lines up. Winner
   stays on (streak counter), loser goes to the back of the line, next
   challenger steps up. Everyone else watches the live board.
 - **Tournament** — 4-player single elimination (3 works too, one player gets
@@ -25,10 +25,12 @@ you confirm.
 
 ## How family joins
 
-1. One person opens the site, types their name, picks a mode, and gets a
-   4-character code (big on screen, with Copy/Share buttons).
-2. Everyone else opens the same site, types their name and the code in the
-   "Got a code?" box, and they're in. That's it — no sign-ups ever.
+1. One person opens the site, types their name, picks a mode, and makes a
+   room (named after them, e.g. "Jaylen's King of the Hill").
+2. Everyone else opens the same site, types their name, and sees the room
+   under **Rooms** on the home screen — game mode, who has joined, and how
+   many seats are taken. **Join game** takes a seat; **Watch** only watches
+   and never puts you in the game. That's it — no codes, no sign-ups ever.
 3. If someone's connection drops, the site reconnects them to their seat
    automatically. After 2 minutes disconnected, the opponent can claim the win.
 

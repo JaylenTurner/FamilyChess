@@ -13,7 +13,16 @@ const GRACE_MS = (() => {
 })();
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const MODES = ['duel', 'koth', 'tournament', 'roundrobin'];
-const MAX_PLAYERS = { duel: 10, koth: 8, tournament: 4, roundrobin: 6 }; // duel: 2 players + up to 8 watchers
+// Seated players per mode (rooms lobby, 2026-12-24): watchers are separate
+// and never take a seat, so a Watch tap can never put you in a game.
+const MAX_PLAYERS = { duel: 2, koth: 8, tournament: 4, roundrobin: 6 };
+const MAX_WATCHERS = 8;
+const MODE_LABELS = {
+  duel: 'Play a Friend',
+  koth: 'King of the Hill',
+  tournament: 'Tournament',
+  roundrobin: 'Round Robin League',
+};
 
 /** @type {Map<string, object>} code -> room */
 const rooms = new Map();
@@ -52,7 +61,8 @@ function normalizeOptions(mode, raw) {
 
 function createRoom(mode, options) {
   const room = {
-    code: genCode(),
+    code: genCode(), // internal id only — family sees rooms, not codes
+    name: null,     // set from the host once they sit down
     mode,
     phase: 'lobby',
     hostId: null,
@@ -128,6 +138,91 @@ function playerName(room, id) {
   return p ? p.name : 'Player';
 }
 
+function seatedPlayers(room) {
+  return room.playerOrder
+    .map((id) => room.players.get(id))
+    .filter((p) => p && !p.spectator);
+}
+
+function watchers(room) {
+  return room.playerOrder
+    .map((id) => room.players.get(id))
+    .filter((p) => p && p.spectator);
+}
+
+// Can a new person take a SEAT (join the game) right now?
+function canJoinRoom(room) {
+  if (seatedPlayers(room).length >= MAX_PLAYERS[room.mode]) return false;
+  if ((room.mode === 'tournament' || room.mode === 'roundrobin') && room.phase !== 'lobby') return false;
+  if (room.mode === 'duel' && room.phase === 'finished') return false;
+  return true;
+}
+
+function canWatchRoom(room) {
+  return watchers(room).length < MAX_WATCHERS;
+}
+
+function roomStatusText(room) {
+  const seated = seatedPlayers(room).length;
+  if (room.phase === 'finished') return 'Finished';
+  if (room.phase === 'playing') {
+    if (room.mode === 'koth') return 'Playing — winner stays on';
+    return 'Playing now';
+  }
+  // lobby
+  if (room.mode === 'duel') return seated < 2 ? 'Waiting for an opponent' : 'Starting…';
+  if (room.mode === 'koth') return seated < 2 ? 'Waiting for a challenger' : 'Starting…';
+  if (room.mode === 'tournament') return seated < 3 ? 'Waiting for players' : 'Ready — host can start';
+  return seated < 3 ? 'Waiting for players' : 'Ready — host can start';
+}
+
+function roomName(room) {
+  if (room.name) return room.name;
+  const host = room.players.get(room.hostId);
+  const label = MODE_LABELS[room.mode] || 'Chess';
+  if (!host) return label;
+  const possessive = /s$/i.test(host.name) ? `${host.name}'` : `${host.name}'s`;
+  return `${possessive} ${label}`;
+}
+
+// Public summary for the home-screen rooms lobby (GET /api/rooms).
+// No tokens, no device ids — just what family needs to pick a room.
+function roomSummary(room) {
+  const seated = seatedPlayers(room);
+  const watching = watchers(room);
+  const host = room.players.get(room.hostId);
+  return {
+    id: room.code,
+    name: roomName(room),
+    mode: room.mode,
+    modeLabel: MODE_LABELS[room.mode] || room.mode,
+    hostName: host ? host.name : null,
+    phase: room.phase,
+    status: roomStatusText(room),
+    seatedCount: seated.length,
+    seatedMax: MAX_PLAYERS[room.mode],
+    watcherCount: watching.length,
+    players: seated.map((p) => ({ name: p.name, connected: p.connected })),
+    watchers: watching.map((p) => ({ name: p.name, connected: p.connected })),
+    canJoin: canJoinRoom(room),
+    canWatch: canWatchRoom(room),
+    timerSec: room.options.timerSec,
+    chess960: !!room.options.chess960,
+    createdAt: room.createdAt,
+  };
+}
+
+function listRooms() {
+  return [...rooms.values()]
+    .filter((room) => room.players.size > 0 && room.phase !== 'finished')
+    .map(roomSummary)
+    .sort((a, b) => {
+      // Rooms you can still join first, then rooms to watch; newest first.
+      if (a.canJoin !== b.canJoin) return a.canJoin ? -1 : 1;
+      return b.createdAt - a.createdAt;
+    });
+}
+
 // ---------------------------------------------------------------- games
 
 function initialClocks(room, whiteId, blackId) {
@@ -187,6 +282,7 @@ function snapshot(room) {
   const t = now();
   return {
     code: room.code,
+    name: roomName(room),
     mode: room.mode,
     phase: room.phase,
     hostId: room.hostId,
@@ -489,7 +585,7 @@ function progressKoth(room, game) {
 // ----- tournament -----
 
 function startTournament(room) {
-  const seeds = room.playerOrder.filter((id) => room.players.has(id));
+  const seeds = seatedPlayers(room).map((p) => p.id);
   room.tourney = {
     slots: {
       semi1: { winnerId: null },
@@ -625,7 +721,7 @@ function startRoundRobinRound(room) {
 }
 
 function startRoundRobin(room) {
-  const ids = room.playerOrder.filter((id) => room.players.has(id));
+  const ids = seatedPlayers(room).map((p) => p.id);
   room.rr = { rounds: circleRounds(ids), currentRound: 0 };
   room.games = [];
   room.phase = 'playing';
@@ -646,9 +742,7 @@ function progressRoundRobin(room) {
   }
 
   // Finished: champion is the highest points total.
-  const standings = room.playerOrder
-    .map((id) => room.players.get(id))
-    .filter(Boolean)
+  const standings = seatedPlayers(room)
     .sort((a, b) => b.points - a.points);
   room.phase = 'finished';
   if (standings.length) {
@@ -708,6 +802,7 @@ function handleCreate(socket, msg) {
   const room = createRoom(mode, normalizeOptions(mode, msg.options));
   const player = addPlayer(room, msg.name, socket, false, msg.deviceId);
   room.hostId = player.id;
+  room.name = roomName(room);
   if (mode === 'koth') room.queue.push(player.id);
   bindSocket(socket, room, player);
   send(socket, {
@@ -720,31 +815,33 @@ function handleCreate(socket, msg) {
 function handleJoin(socket, msg) {
   const code = typeof msg.code === 'string' ? msg.code.trim().toUpperCase() : '';
   const room = rooms.get(code);
-  if (!room) return sendError(socket, 'room not found');
+  if (!room) return sendError(socket, 'That room is gone — pick another room.');
 
-  if (room.players.size >= MAX_PLAYERS[room.mode]) {
-    return sendError(socket, 'room full');
-  }
-  if ((room.mode === 'tournament' || room.mode === 'roundrobin') && room.phase !== 'lobby') {
-    return sendError(socket, 'game already started');
-  }
-  // Duel: first two joiners play; anyone after that watches (spectator).
-  let spectator = false;
-  if (room.mode === 'duel') {
-    const seated = [...room.players.values()].filter((p) => !p.spectator).length;
-    spectator = seated >= 2;
+  // Rooms lobby (2026-12-24): Join and Watch are different buttons and the
+  // server enforces the difference. Watch NEVER takes a seat. Join only
+  // seats you if a seat is really open; a full/started room refuses the
+  // seat instead of quietly seating (or spectating) you.
+  const wantWatch = msg.intent === 'watch' || msg.watch === true || msg.spectator === true;
+
+  if (wantWatch) {
+    if (!canWatchRoom(room)) return sendError(socket, 'This room already has a full crowd watching.');
+  } else if (!canJoinRoom(room)) {
+    if ((room.mode === 'tournament' || room.mode === 'roundrobin') && room.phase !== 'lobby') {
+      return sendError(socket, 'That game already started — you can watch it instead.');
+    }
+    return sendError(socket, 'That room is full — you can watch it instead.');
   }
 
-  const player = addPlayer(room, msg.name, socket, spectator, msg.deviceId);
+  const player = addPlayer(room, msg.name, socket, wantWatch, msg.deviceId);
   bindSocket(socket, room, player);
 
-  if (room.mode === 'duel') {
-    const seated = [...room.players.values()].filter((p) => !p.spectator).length;
-    if (!spectator && seated === 2) {
+  if (!wantWatch && room.mode === 'duel') {
+    const seated = seatedPlayers(room).length;
+    if (seated === 2) {
       const { whiteId, blackId } = duelColors(room);
       startDuelGame(room, whiteId, blackId);
     }
-  } else if (room.mode === 'koth') {
+  } else if (!wantWatch && room.mode === 'koth') {
     room.queue.push(player.id);
     maybeStartKothGame(room);
   }
@@ -773,7 +870,7 @@ function handleRejoin(socket, msg) {
 function handleStart(socket, room, player) {
   if (player.id !== room.hostId) return sendError(socket, 'only the host can start');
   if (room.phase !== 'lobby') return sendError(socket, 'already started');
-  const count = room.players.size;
+  const count = seatedPlayers(room).length;
   if (room.mode === 'tournament') {
     if (count < 3 || count > 4) return sendError(socket, 'tournament needs 3 or 4 players');
     startTournament(room);
@@ -1051,6 +1148,9 @@ const httpServer = http.createServer(async (req, res) => {
     return res.end('ok');
   }
   try {
+    if (req.method === 'GET' && url.pathname === '/api/rooms') {
+      return sendJson(res, 200, { ok: true, rooms: listRooms() });
+    }
     if (req.method === 'GET' && url.pathname === '/api/profile') {
       const deviceId = sanitizeDeviceId(url.searchParams.get('device') || '');
       const name = sanitizeName(url.searchParams.get('name') || 'Player');
@@ -1193,4 +1293,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { httpServer, rooms, sanitizeName, insufficientMaterial };
+module.exports = { httpServer, rooms, sanitizeName, insufficientMaterial, roomSummary, listRooms, canJoinRoom, canWatchRoom };

@@ -126,11 +126,11 @@
   }
 
   var MODE_INFO = {
-    duel:        { icon: '♞', name: 'Play a Friend',       desc: 'One game against one person. Make a code, share it, play.' },
+    duel:        { icon: '♞', name: 'Play a Friend',       desc: 'One game against one person. Make a room, family taps Join.' },
     koth:        { icon: '♜', name: 'King of the Hill',    desc: 'Winner stays on. Everyone else lines up for their turn.' },
     tournament:  { icon: '♛', name: 'Tournament',          desc: '4 players. Two semi-finals, then a final for the crown.' },
     roundrobin:  { icon: '♝', name: 'Round Robin League',  desc: 'Everybody plays everybody. Most points wins the league.' },
-    computer:    { icon: '♟', name: 'Play the Computer',   desc: 'Practice on your own, easy to hard. No code needed.' },
+    computer:    { icon: '♟', name: 'Play the Computer',   desc: 'Practice on your own, easy to hard.' },
     pass:        { icon: '♙', name: 'Pass & Play',         desc: 'Two people, one phone or tablet. Take turns.' },
     puzzle:      { icon: '♔', name: 'Puzzle Rush',         desc: 'Find checkmate, fast. How many can you solve in 3 minutes?' },
     howto:       { icon: '?', name: 'How to Play',         desc: 'New to chess? Start here. Plain words, no jargon.' }
@@ -174,6 +174,7 @@
       spectateGameId: null,
       lastGameKey: null        // gameId+fen we last drew (to reset taps)
     },
+    rooms: { list: null, error: false, timer: null }, // home-screen rooms lobby
     local: null,               // vs-computer / pass-&-play game
     puzzle: null,              // puzzle rush run
     orientationOverride: null  // 'w' | 'b' when the player flips the board by hand
@@ -1466,35 +1467,133 @@
       '<div class="btn-row"><button type="button" class="big-btn btn-secondary" data-action="open-profile">My Profile — wins &amp; losses</button></div>' +
       '</div>' +
       (session
-        ? '<div class="rejoin-banner"><p><strong>You have a game waiting</strong> (code ' + esc(session.code) + ').</p>' +
+        ? '<div class="rejoin-banner"><p><strong>You have a game waiting.</strong></p>' +
           '<div class="btn-row"><button type="button" class="big-btn btn-primary" data-action="rejoin">Rejoin your game</button>' +
           '<button type="button" class="big-btn btn-ghost" data-action="forget-session">Forget it</button></div></div>'
         : '') +
-      '<div class="join-box">' +
-      '<h2>Got a code? Type it here</h2>' +
-      '<p class="muted">If someone in the family made a game, they will give you a short code like <strong>ABC123</strong>.</p>' +
-      '<div class="join-row">' +
-      '<input class="text-input" id="join-code" type="text" autocomplete="off" autocapitalize="characters" ' +
-      'maxlength="10" placeholder="CODE" aria-label="Game code">' +
-      '<button type="button" class="big-btn btn-primary" data-action="join">Join game</button>' +
-      '</div></div>' +
-      '<h2 class="center">Or start something new</h2>' +
+      // Rooms lobby (Jaylen, 2026-12-24): no more codes. Open rooms are
+      // listed right here with who is in them, and Join vs Watch are
+      // separate buttons so watching never seats you in a game.
+      // Old "Got a code?" box kept for reference:
+      // '<div class="join-box"><h2>Got a code? Type it here</h2>...</div>'
+      '<div class="rooms-box">' +
+      '<h2>Rooms</h2>' +
+      '<p class="muted">Games family has open right now. <strong>Join game</strong> takes a seat. ' +
+      '<strong>Watch</strong> only watches — it never puts you in the game.</p>' +
+      '<div id="rooms-list">' + roomsListHTML() + '</div>' +
+      '<div class="btn-row"><button type="button" class="big-btn btn-ghost" data-action="refresh-rooms">Refresh rooms</button></div>' +
+      '</div>' +
+      '<h2 class="center">Or start a new room</h2>' +
       '<div class="mode-grid">' + modeCards + '</div>' +
       '<p class="footer-note">Every move asks you to confirm before it counts — no accidental taps. ' +
       'Take your time, have fun, and be kind to whoever loses.</p>';
 
     var nameInput = $('#name-input');
     if (nameInput) nameInput.addEventListener('change', readNameInput);
-    var codeInput = $('#join-code');
-    if (codeInput) {
-      codeInput.addEventListener('input', function () {
-        codeInput.value = codeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
-      });
-      codeInput.addEventListener('keydown', function (ev) {
-        if (ev.key === 'Enter') joinWithCode();
-      });
-    }
+    startRoomsPolling();
     window.scrollTo(0, 0);
+  }
+
+  /* ----- Rooms lobby (2026-12-24, replaces room codes) ----- */
+
+  function roomTimerWords(timerSec) {
+    if (!timerSec) return 'No timer';
+    return (timerSec / 60) + ' minutes each';
+  }
+
+  function roomNamesHTML(people) {
+    return (people || []).map(function (person) {
+      return esc(person.name) + (person.connected ? '' : ' (away)');
+    }).join(', ');
+  }
+
+  function roomsListHTML() {
+    if (S.rooms.error && !S.rooms.list) {
+      return '<p class="muted center">We could not reach the clubhouse yet. ' +
+        'It may still be waking up — tap Refresh rooms in a moment.</p>';
+    }
+    if (!S.rooms.list) {
+      return '<p class="muted center">Looking for open rooms… ' +
+        '(the first look of the day can take up to a minute while the clubhouse wakes up)</p>';
+    }
+    if (!S.rooms.list.length) {
+      return '<p class="muted center"><strong>No rooms open right now.</strong><br>' +
+        'Start one below and family will see it here.</p>';
+    }
+    return S.rooms.list.map(function (room) {
+      var info = MODE_INFO[room.mode] || MODE_INFO.duel;
+      var playersLine = '<strong>Players ' + room.seatedCount + '/' + room.seatedMax + ':</strong> ' +
+        (room.players && room.players.length ? roomNamesHTML(room.players) : 'nobody yet');
+      var watchLine = room.watcherCount
+        ? '<br><strong>Watching (' + room.watcherCount + '):</strong> ' + roomNamesHTML(room.watchers)
+        : '';
+      var joinBtn = room.canJoin
+        ? '<button type="button" class="big-btn btn-primary" data-action="room-join" data-room="' +
+          esc(room.id) + '">Join game</button>'
+        : '';
+      var watchBtn = room.canWatch
+        ? '<button type="button" class="big-btn btn-secondary" data-action="room-watch" data-room="' +
+          esc(room.id) + '">Watch</button>'
+        : '';
+      var fullNote = room.canJoin ? '' :
+        '<p class="muted room-full-note">No seat open — watching only.</p>';
+      return '<div class="room-card">' +
+        '<div class="room-head"><span class="mode-icon" aria-hidden="true">' + info.icon + '</span>' +
+        '<span class="room-title"><span class="mode-name">' + esc(room.name) + '</span>' +
+        '<span class="mode-desc">' + esc(room.modeLabel) + ' · ' + esc(roomTimerWords(room.timerSec)) +
+        (room.chess960 ? ' · Chess960' : '') +
+        (room.hostName ? ' · hosted by ' + esc(room.hostName) : '') + '</span></span>' +
+        '<span class="room-status">' + esc(room.status) + '</span></div>' +
+        '<p class="room-people">' + playersLine + watchLine + '</p>' +
+        fullNote +
+        '<div class="btn-row room-btns">' + joinBtn + watchBtn + '</div>' +
+        '</div>';
+    }).join('');
+  }
+
+  function paintRooms() {
+    var el = $('#rooms-list');
+    if (el && S.screen === 'home') el.innerHTML = roomsListHTML();
+  }
+
+  function fetchRooms() {
+    return fetch(apiBase() + '/api/rooms')
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        if (data && data.ok && Array.isArray(data.rooms)) {
+          S.rooms.list = data.rooms;
+          S.rooms.error = false;
+        } else {
+          S.rooms.error = true;
+        }
+        paintRooms();
+      })
+      .catch(function () {
+        S.rooms.error = true;
+        paintRooms();
+      });
+  }
+
+  function startRoomsPolling() {
+    fetchRooms();
+    if (S.rooms.timer) clearInterval(S.rooms.timer);
+    S.rooms.timer = setInterval(function () {
+      if (S.screen !== 'home') {
+        clearInterval(S.rooms.timer);
+        S.rooms.timer = null;
+        return;
+      }
+      fetchRooms();
+    }, 4000);
+  }
+
+  function joinRoom(roomId, intent) {
+    var name = requireName();
+    if (!name) return;
+    startOnline({
+      type: 'join', code: roomId, intent: intent,
+      name: name, deviceId: deviceId()
+    });
   }
 
   function toggleGroupHTML(label, group, choices, current) {
@@ -1567,20 +1666,20 @@
       body += toggleGroupHTML('Timer — how long does each player get for the whole game?', 'timerSec', TIMER_CHOICES, o.timerSec);
 
       if (mode === 'tournament') {
-        body += '<p class="muted">You will get a code to share. The game starts when 4 players have joined ' +
+        body += '<p class="muted">Your room will show on the home screen for family to join. The game starts when 4 players have joined ' +
           'and you tap Start. Losers can watch the final.</p>';
       } else if (mode === 'roundrobin') {
-        body += '<p class="muted">You will get a code to share. Best with 3–6 players. ' +
+        body += '<p class="muted">Your room will show on the home screen for family to join. Best with 3–6 players. ' +
           'When everyone is in, tap Start. Win = 1 point, draw = half a point.</p>';
       } else if (mode === 'koth') {
-        body += '<p class="muted">You will get a code to share. The first two players start right away; ' +
+        body += '<p class="muted">Your room will show on the home screen for family to join. The first two players start right away; ' +
           'everyone else lines up and watches. Winner stays on!</p>';
       } else if (mode === 'duel') {
-        body += '<p class="muted">You will get a code to share with your opponent. ' +
+        body += '<p class="muted">Your room will show on the home screen — your opponent taps Join game. ' +
           'The game starts as soon as they join.</p>';
       }
 
-      var startLabel = isOnline ? 'Make my game & get a code'
+      var startLabel = isOnline ? 'Make my room'
         : (mode === 'computer' ? 'Start game' : 'Start — White to move');
       body += '<div class="btn-row">' +
         '<button type="button" class="big-btn btn-secondary" data-action="go-home">Back</button>' +
@@ -1711,10 +1810,11 @@
       '</div>' +
 
       '<div class="card"><h2>Playing with family here</h2>' +
-      '<h3>Codes and rooms</h3>' +
-      '<p>When you start an online game, you get a short <strong>code</strong>. Read it out, text it, or tap Share. ' +
-      'Family types the code on the home screen under “Got a code?” and lands right in your game. ' +
-      'No accounts, no passwords.</p>' +
+      '<h3>Rooms</h3>' +
+      '<p>When you start an online game, your <strong>room</strong> shows up on the home screen with ' +
+      'the game type and who has joined. Family taps <strong>Join game</strong> to take a seat, or ' +
+      '<strong>Watch</strong> to just watch — watching never puts you in the game. ' +
+      'No codes, no accounts, no passwords.</p>' +
       '<p>If your connection drops mid-game, do not panic — reopen the page and tap <strong>Rejoin your game</strong>. ' +
       'Your seat is saved.</p>' +
       '<h3>The ways to play</h3>' +
@@ -1977,18 +2077,9 @@
     });
   }
 
-  function joinWithCode() {
-    var name = requireName();
-    if (!name) return;
-    var input = $('#join-code');
-    var code = input ? input.value.trim().toUpperCase() : '';
-    if (!code) {
-      toast('Type the code your family gave you — it looks like ABC123.');
-      if (input) input.focus();
-      return;
-    }
-    startOnline({ type: 'join', code: code, name: name, deviceId: deviceId() });
-  }
+  // Old code-entry join, replaced by the rooms lobby 2026-12-24. Kept:
+  // function joinWithCode() { ... read #join-code, startOnline join ... }
+  // joinRoom(roomId, intent) above is the rooms version.
 
   function rejoinSaved() {
     var session = savedSession();
@@ -2100,7 +2191,7 @@
   }
 
   function standingsHTML(state) {
-    var players = (state.players || []).slice().sort(function (a, b) {
+    var players = (state.players || []).filter(function (p) { return !p.spectator; }).slice().sort(function (a, b) {
       return (b.points || 0) - (a.points || 0) || (b.wins || 0) - (a.wins || 0);
     });
     var rows = players.map(function (p, i) {
@@ -2161,7 +2252,7 @@
 
   function queueHTML(state) {
     var queue = state.queue || [];
-    var streaks = (state.players || []).slice()
+    var streaks = (state.players || []).filter(function (p) { return !p.spectator; }).slice()
       .sort(function (a, b) { return (b.streak || 0) - (a.streak || 0); });
     var queueRows = queue.length
       ? queue.map(function (id, i) {
@@ -2223,6 +2314,10 @@
     }
 
     var mePlayer = playerById(state, S.online.playerId);
+    if (mePlayer && mePlayer.spectator && state.phase === 'playing' && state.mode !== 'duel') {
+      renderSpectate(state, 'You are watching this game — you are not in it. Pull up a chair!');
+      return;
+    }
     if (state.mode === 'duel' && mePlayer && mePlayer.spectator) {
       var doneGames = (state.games || []).filter(function (g) { return g.status === 'finished'; });
       renderSpectate(state, doneGames.length && state.phase === 'finished'
@@ -2253,24 +2348,27 @@
 
   function renderLobby(state) {
     var info = MODE_INFO[state.mode] || MODE_INFO.duel;
-    var count = (state.players || []).length;
+    var count = (state.players || []).filter(function (p) { return !p.spectator; }).length;
+    var totalHere = (state.players || []).length;
+    var meHere = playerById(state, S.online.playerId);
+    var iAmWatching = !!(meHere && meHere.spectator);
     var isHost = state.hostId === S.online.playerId;
     var waitingText;
     if (state.mode === 'duel') {
       waitingText = count < 2
-        ? 'Share the code with your opponent. The game starts the moment they join. Family can join with the same code just to watch.'
+        ? 'Your room is on the home screen. The game starts the moment your opponent taps Join game. Family can tap Watch just to watch.'
         : 'Your opponent is here — starting…';
     } else if (state.mode === 'koth') {
       waitingText = count < 2
-        ? 'Share the code. The first two players start; everyone else lines up.'
+        ? 'Your room is on the home screen. The first two players start; everyone else lines up.'
         : 'Starting… winner stays on!';
     } else if (state.mode === 'tournament') {
       waitingText = count < 3
-        ? 'Share the code. Best with 4 players — ' + count + ' of 4 are here. (3 works too: one player gets a bye to the final.)'
+        ? 'Your room is on the home screen. Best with 4 players — ' + count + ' of 4 are here. (3 works too: one player gets a bye to the final.)'
         : count + ' players in. ' + (isHost ? 'Tap Start when everyone has arrived.' : 'Waiting for the host to start…');
     } else {
       waitingText = count < 3
-        ? 'Share the code. Best with 3–6 players.'
+        ? 'Your room is on the home screen. Best with 3–6 players.'
         : count + ' players in. ' + (isHost ? 'Tap Start when everyone has arrived.' : 'Waiting for the host to start…');
     }
 
@@ -2288,14 +2386,16 @@
       '<h1 class="center">' + esc(info.name) + '</h1>' +
       '<p class="center muted">' + esc(timerSummary(state)) +
       (state.options && state.options.chess960 ? ' · Chess960 (shuffled back row)' : '') + '</p>' +
-      '<p class="center"><strong>Your game code is:</strong></p>' +
-      '<div class="code-big" aria-label="Game code ' + esc(state.code) + '">' + esc(state.code) + '</div>' +
+      // Old big-code display + Copy code button removed 2026-12-24 (rooms).
+      '<p class="center"><strong>Your room:</strong></p>' +
+      '<div class="room-big">' + esc(state.name || info.name) + '</div>' +
+      '<p class="center muted">Family sees this room on the home screen — no code needed.</p>' +
+      (iAmWatching ? '<p class="center"><strong>You are watching</strong> — you are not in this game.</p>' : '') +
       '<div class="btn-row">' +
-      '<button type="button" class="big-btn btn-secondary" data-action="copy-code">Copy code</button>' +
-      '<button type="button" class="big-btn btn-primary" data-action="share-code">Share with family</button>' +
+      '<button type="button" class="big-btn btn-primary" data-action="share-room">Share with family</button>' +
       '</div>' +
       '<p class="center" style="margin-top:16px">' + esc(waitingText) + '</p>' +
-      '<h3>Who is here (' + count + ')</h3>' + playersListHTML(state) +
+      '<h3>Who is here (' + totalHere + ')</h3>' + playersListHTML(state) +
       startButton +
       '<div class="btn-row"><button type="button" class="big-btn btn-ghost" data-action="leave-online">Leave this game</button></div>' +
       '</div>';
@@ -2311,7 +2411,7 @@
       document.body.appendChild(ta);
       ta.select();
       try { document.execCommand('copy'); toast(doneMessage); }
-      catch (e) { toast('Copy did not work — the code is ' + text); }
+      catch (e) { toast('Copy did not work — here it is: ' + text); }
       document.body.removeChild(ta);
     }
     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -2321,10 +2421,10 @@
     }
   }
 
-  function shareCode() {
-    var code = S.online.code || (S.online.state && S.online.state.code) || '';
+  function shareRoom() {
+    var roomName = (S.online.state && S.online.state.name) || 'my room';
     var text = 'Come play chess with me at the Family Chess Club! ' +
-      'Open the club, type your name, and enter code ' + code + ' under "Got a code?"';
+      'Open the club, type your name, and tap Join game on "' + roomName + '" under Rooms.';
     if (navigator.share) {
       navigator.share({ title: 'Family Chess Club', text: text, url: window.location.href })
         .catch(function () { /* they closed the share sheet — fine */ });
@@ -2560,7 +2660,7 @@
 
     var sidePanel =
       '<div class="panel-card"><h3>Game</h3>' +
-      '<p class="muted">Code <strong>' + esc(state.code) + '</strong> · ' + esc(timerSummary(state)) +
+      '<p class="muted">' + esc(state.name || 'Family Chess') + ' · ' + esc(timerSummary(state)) +
       (game.chess960 ? ' · Chess960' : '') + '</p>' +
       settingsRowHTML() +
       (finished
@@ -2675,7 +2775,7 @@
       (selected ? '<div class="panel-card"><h3>Moves</h3>' + moveListHTML(selected.moves) + '</div>' : '') +
       modePanelHTML(state) +
       '<div class="panel-card"><h3>Who is here</h3>' + playersListHTML(state) +
-      '<p class="muted">Code <strong>' + esc(state.code) + '</strong> · ' + esc(timerSummary(state)) + '</p>' +
+      '<p class="muted">' + esc(state.name || 'Family Chess') + ' · ' + esc(timerSummary(state)) + '</p>' +
       settingsRowHTML() +
       '<div class="btn-row"><button type="button" class="big-btn btn-ghost" data-action="leave-online">Leave game</button></div>' +
       '</div>';
@@ -2741,7 +2841,10 @@
 
     var votes = state.rematchVotes || [];
     var iVoted = votes.indexOf(S.online.playerId) !== -1;
-    var rematchBtn = iVoted
+    var meFinished = playerById(state, S.online.playerId);
+    var rematchBtn = (meFinished && meFinished.spectator)
+      ? ''
+      : iVoted
       ? '<button type="button" class="big-btn btn-secondary" disabled>Waiting for the others to agree…</button>'
       : '<button type="button" class="big-btn btn-primary" data-action="rematch">Play again</button>';
 
@@ -3435,8 +3538,7 @@
       var state = S.online.state;
       if (state && state.phase !== 'finished') {
         confirmDialog('Leave this game?',
-          'You can rejoin later with the code ' + (state.code || '') +
-          ' if the game is still going.',
+          'You can rejoin later from the Rooms list if the game is still going.',
           'Yes, leave', function () { leaveOnline(); });
       } else if (state) {
         leaveOnline();
@@ -3568,8 +3670,16 @@
         break;
       }
 
-      case 'join':
-        joinWithCode();
+      case 'room-join':
+        joinRoom(btn.dataset.room, 'join');
+        break;
+
+      case 'room-watch':
+        joinRoom(btn.dataset.room, 'watch');
+        break;
+
+      case 'refresh-rooms':
+        fetchRooms();
         break;
 
       case 'rejoin':
@@ -3579,7 +3689,7 @@
       case 'forget-session':
         store('fc-session', null);
         renderHome();
-        toast('Forgotten. You can still join with a code any time.');
+        toast('Forgotten. You can still join a room any time.');
         break;
 
       case 'start-from-options': {
@@ -3593,12 +3703,8 @@
         startPuzzle();
         break;
 
-      case 'copy-code':
-        copyText(S.online.code || '', 'Code copied — send it to family.');
-        break;
-
-      case 'share-code':
-        shareCode();
+      case 'share-room':
+        shareRoom();
         break;
 
       case 'start-online':
@@ -3609,7 +3715,7 @@
         var st = S.online.state;
         if (st && st.phase === 'playing' && myActiveGame(st)) {
           confirmDialog('Leave this game?',
-            'Your opponent will be told you left. You can rejoin with code ' + st.code + ' if it is still going.',
+            'Your opponent will be told you left. You can rejoin from the Rooms list if it is still going.',
             'Yes, leave', function () { leaveOnline(); });
         } else {
           leaveOnline();

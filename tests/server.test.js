@@ -112,9 +112,15 @@ async function createRoom(client, mode, options) {
   return client.code;
 }
 
-async function joinRoom(client, code) {
-  client.send({ type: 'join', code, name: client.name });
+async function joinRoom(client, code, intent) {
+  client.send({ type: 'join', code, name: client.name, intent: intent || 'join' });
   await client.waitFor((s) => s.code === code && s.players.some((p) => p.id === client.playerId), 'joined room');
+}
+
+async function fetchRooms() {
+  const res = await fetch(`http://127.0.0.1:${PORT}/api/rooms`);
+  const data = await res.json();
+  return data.rooms || [];
 }
 
 function activeGame(state) {
@@ -498,11 +504,15 @@ async function testDuelSpectator() {
     await joinRoom(bob, code);
     await alice.waitFor((st) => st.phase === 'playing' && activeGame(st), 'duel active');
 
-    // Third joiner becomes a watcher, not a player.
-    await joinRoom(grandpa, code);
+    // Rooms lobby: Join into a full duel refuses the seat (no accidental
+    // seating); Watch is the explicit way in and never takes a seat.
+    grandpa.send({ type: 'join', code, name: grandpa.name, intent: 'join' });
+    await grandpa.waitForError('full', 'join into full duel refused');
+    assert(true, 'explicit Join into a full room is refused, not seated');
+    await joinRoom(grandpa, code, 'watch');
     const gs = grandpa.state;
     const me = gs.players.find((p) => p.id === grandpa.playerId);
-    assert(me && me.spectator === true, 'third joiner is marked spectator');
+    assert(me && me.spectator === true, 'watcher is marked spectator');
     assert(gs.players.filter((p) => !p.spectator).length === 2, 'still exactly two seated players');
     const game = activeGame(gs);
     assert(game && game.whiteId === alice.playerId && game.blackId === bob.playerId,
@@ -548,7 +558,7 @@ async function testTimeRequest() {
     const code = await createRoom(alice, 'duel', { timerSec: 300, color: 'white', chess960: false, handicap: 'none' });
     await joinRoom(bob, code);
     await alice.waitFor((st) => st.phase === 'playing' && activeGame(st), 'duel active');
-    await joinRoom(grandpa, code); // spectator
+    await joinRoom(grandpa, code, 'watch'); // spectator
     const game = activeGame(alice.state);
     assert(game.timeRequestBy === null, 'no time request at start');
     assert(game.clocksMs.w === 300000 && game.clocksMs.b === 300000, 'clocks start at 300s');
@@ -663,6 +673,96 @@ async function testTimeRequest() {
   }
 }
 
+async function testRoomsLobby() {
+  console.log('\n10. rooms lobby (list, join vs watch)');
+  const host = await makeClient('Jaylen');
+  const guest = await makeClient('Dad');
+  const watcher = await makeClient('Grandpa');
+  const late = await makeClient('Uncle');
+  try {
+    const code = await createRoom(host, 'tournament', { timerSec: 600, color: 'white', chess960: false, handicap: 'none' });
+    assert(host.state.name === "Jaylen's Tournament", `room auto-named from host+mode (got ${host.state.name})`);
+
+    // Watcher in the lobby does not take a tournament seat.
+    await joinRoom(watcher, code, 'watch');
+    let rooms = await fetchRooms();
+    let room = rooms.find((r) => r.id === code);
+    assert(!!room, 'created room appears in GET /api/rooms');
+    assert(room.mode === 'tournament' && room.modeLabel === 'Tournament', 'listing shows game mode');
+    assert(room.hostName === 'Jaylen', 'listing shows host');
+    assert(room.seatedCount === 1 && room.seatedMax === 4, `listing seated 1/4 (got ${room.seatedCount}/${room.seatedMax})`);
+    assert(room.watcherCount === 1 && room.watchers[0].name === 'Grandpa', 'listing shows watcher separately');
+    assert(room.players.length === 1 && room.players[0].name === 'Jaylen', 'listing names seated players only');
+    assert(room.canJoin === true && room.canWatch === true, 'lobby room can be joined and watched');
+    assert(/Waiting/.test(room.status), `listing status waiting (got ${room.status})`);
+    assert(room.timerSec === 600, 'listing shows timer');
+
+    await joinRoom(guest, code, 'join');
+    rooms = await fetchRooms();
+    room = rooms.find((r) => r.id === code);
+    assert(room.seatedCount === 2 && room.players.some((pl) => pl.name === 'Dad'),
+      'listing updates live when someone joins (2 seated, Dad named)');
+
+    // Fill the tournament (watcher must not count toward the 4 seats).
+    const p3 = await makeClient('P3');
+    const p4 = await makeClient('P4');
+    try {
+      await joinRoom(p3, code, 'join');
+      await joinRoom(p4, code, 'join');
+      rooms = await fetchRooms();
+      room = rooms.find((r) => r.id === code);
+      assert(room.seatedCount === 4 && room.canJoin === false && room.canWatch === true,
+        'full room: canJoin false, canWatch true');
+      late.send({ type: 'join', code, name: late.name, intent: 'join' });
+      await late.waitForError('full', 'join into full tournament refused');
+      assert(true, 'join into full tournament refused');
+      await joinRoom(late, code, 'watch');
+      assert(late.state.players.find((pl) => pl.id === late.playerId).spectator === true,
+        'late watcher spectates the full room');
+
+      // Host can start with 4 seated + 2 watchers; watchers are not seeded.
+      host.send({ type: 'start' });
+      const st = await host.waitFor((x) => x.phase === 'playing'
+        && x.games.filter((g) => g.status === 'active').length === 2, 'tournament starts with watchers present');
+      const seeded = new Set();
+      st.games.forEach((g) => { seeded.add(g.whiteId); seeded.add(g.blackId); });
+      assert(!seeded.has(watcher.playerId) && !seeded.has(late.playerId),
+        'watchers are not seeded into tournament games');
+      rooms = await fetchRooms();
+      room = rooms.find((r) => r.id === code);
+      assert(room && room.canJoin === false && room.canWatch === true && /Playing/.test(room.status),
+        'started room lists as playing, watch-only');
+      late.send({ type: 'join', code, name: 'Sneaky', intent: 'join' });
+      await late.waitForError('already started', 'join after start refused');
+      assert(true, 'join after tournament start refused');
+    } finally {
+      p3.close(); p4.close();
+    }
+  } finally {
+    host.close(); guest.close(); watcher.close(); late.close();
+  }
+
+  // KOTH: watch does not enter the queue; join does.
+  const a = await makeClient('HillHost');
+  const b = await makeClient('HillGuest');
+  const w = await makeClient('HillWatcher');
+  try {
+    const code = await createRoom(a, 'koth', { timerSec: 300, color: 'white', chess960: false, handicap: 'none' });
+    await joinRoom(w, code, 'watch');
+    assert(!w.state.queue.includes(w.playerId), 'koth watcher is not in the queue');
+    await joinRoom(b, code, 'join');
+    const st = await b.waitFor((x) => activeGame(x), 'koth game starts');
+    assert(st.queue.length === 2 && !st.queue.includes(w.playerId),
+      'koth queue holds only the two seated players');
+    const rooms = await fetchRooms();
+    const room = rooms.find((r) => r.id === code);
+    assert(room && room.seatedCount === 2 && room.watcherCount === 1 && room.canJoin === true,
+      'koth listing: 2 seated, 1 watching, join (queue) still open');
+  } finally {
+    a.close(); b.close(); w.close();
+  }
+}
+
 async function main() {
   const serverPath = path.join(__dirname, '..', 'server', 'server.js');
   const child = spawn(process.execPath, [serverPath], {
@@ -676,7 +776,7 @@ async function main() {
     await waitForServer(child);
     console.log('health check GET / -> ok');
 
-    const tests = [testDuel, testKoth, testTournament, testRoundRobin, testReconnect, testClaimForfeit, testExtras, testDuelSpectator, testTimeRequest];
+    const tests = [testDuel, testKoth, testTournament, testRoundRobin, testReconnect, testClaimForfeit, testExtras, testDuelSpectator, testTimeRequest, testRoomsLobby];
     for (const t of tests) {
       try {
         await t();

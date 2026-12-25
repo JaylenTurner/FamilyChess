@@ -1008,3 +1008,56 @@ table.standings tr.me td { background: var(--green-soft); font-weight: 800; }
 .theme-name { font-size: 1.15rem; font-weight: 800; }
 .theme-note { color: var(--muted); font-size: 0.95rem; }
 .theme-chosen { font-weight: 800; color: var(--green-dark); min-height: 1.3em; }
+
+/* ---------- Rooms lobby (2026-12-24, replaces codes) ---------- */
+.rooms-box {
+  background: var(--green-soft);
+  border: 2px solid var(--green);
+  border-radius: var(--radius);
+  padding: 18px;
+  margin: 18px auto;
+  max-width: 680px;
+}
+.rooms-box h2 { margin-top: 0; text-align: center; }
+.rooms-box > .muted { text-align: center; }
+.room-card {
+  background: var(--card);
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 16px;
+  margin: 12px 0;
+  text-align: left;
+}
+.room-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.room-title { flex: 1 1 auto; min-width: 0; }
+.room-status {
+  flex: 0 0 auto;
+  background: var(--green-soft);
+  color: var(--green-dark);
+  border: 1px solid var(--green);
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-weight: 800;
+  font-size: 0.95rem;
+  text-align: center;
+}
+.room-people { font-size: 1.08rem; margin: 12px 0 4px; }
+.room-full-note { margin: 4px 0 0; }
+.room-btns { margin-top: 12px; }
+.room-btns .big-btn { flex: 1 1 140px; min-height: 60px; font-size: 1.15rem; }
+.room-big {
+  font-size: 1.9rem;
+  font-weight: 900;
+  text-align: center;
+  color: var(--green-dark);
+  background: var(--green-soft);
+  border-radius: var(--radius);
+  padding: 16px 10px;
+  margin: 12px 0;
+  word-break: break-word;
+}
