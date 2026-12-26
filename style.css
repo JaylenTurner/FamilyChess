@@ -1157,3 +1157,44 @@ button, a, input, select, textarea, label, .hist-btn, .big-btn {
   text-align: right;
 }
 .daily-done-line { font-size: 1.15rem; margin: 8px 0; }
+
+/* Daily leaderboard + timer (2026-12-26) */
+.daily-timer {
+  font-size: 1.6rem;
+  font-weight: 900;
+  color: var(--green-dark);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.daily-your-time { font-size: 1.5rem; margin: 10px 0 2px; }
+.daily-board { text-align: left; margin: 18px auto 6px; max-width: 620px; }
+.daily-board h3 { text-align: center; margin: 16px 0 8px; font-size: 1.3rem; }
+.daily-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 1.12rem;
+  background: #fff;
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.daily-table th, .daily-table td {
+  padding: 10px 8px;
+  text-align: left;
+  border-bottom: 1px solid #e5ddc8;
+}
+.daily-table th { background: #f3ecd9; font-size: 1rem; }
+.daily-table .daily-place { font-size: 1.3rem; white-space: nowrap; }
+.daily-table .daily-time { font-weight: 900; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.daily-table tr.daily-you { background: #e3f2e4; font-weight: 800; }
+.daily-board-note { text-align: center; margin-top: 8px; }
+.daily-board-card { max-width: 680px; margin: 14px auto; }
+.daily-name-box {
+  max-width: 420px;
+  margin: 14px auto;
+  text-align: left;
+}
+@media (max-width: 560px) {
+  .daily-table { font-size: 1rem; }
+  .daily-table th, .daily-table td { padding: 8px 5px; }
+  .daily-timer { font-size: 1.35rem; }
+}

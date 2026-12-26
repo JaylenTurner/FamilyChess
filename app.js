@@ -2053,7 +2053,7 @@
         'Opening, middlegame, and endgame puzzles are all mixed in.</p>' +
         '<p>Find the winning move, tap <strong>Confirm Move</strong> (or double-tap the board), and the next puzzle appears. ' +
         'Wrong guesses cost you time, not points. Stuck? The Hint button helps.</p>' +
-        '<p>Prefer one a day with no clock? The <strong>Daily Puzzle</strong> is on the home screen.</p>' +
+        '<p>Prefer one a day? The <strong>Daily Puzzle</strong> is on the home screen — timed, first try counts, fastest family member wins the day.</p>' +
         '<div class="btn-row"><button type="button" class="big-btn btn-primary" data-action="start-puzzle">Start Puzzle Rush</button></div>';
     } else {
       if (mode === 'computer') {
@@ -2253,7 +2253,9 @@
       '<p><strong>Round Robin League</strong> — everybody plays everybody once. Points add up in the standings.</p>' +
       '<p><strong>Play the Computer</strong> — practice alone, from gentle to tough.</p>' +
       '<p><strong>Pass &amp; Play</strong> — two people sharing one phone or tablet.</p>' +
-      '<p><strong>Daily Puzzle</strong> — one puzzle a day, the same for the whole family, no clock. ' +
+      '<p><strong>Daily Puzzle</strong> — one puzzle a day, the same for the whole family. ' +
+      'Your first try is timed from the moment you open it (leaving and coming back does not stop the clock), ' +
+      'and the fastest solve tops the day\'s leaderboard. ' +
       'Solve it to build your streak.</p>' +
       '<p><strong>Puzzle Rush</strong> — 3 minutes to solve as many puzzles as you can: checkmates ' +
       'and win-material tactics.</p>' +
@@ -3883,10 +3885,15 @@
     } catch (e) { return key; }
   }
 
-  // { lastSolved, streak, bestStreak, solved: { 'YYYY-MM-DD':
-  //   { attempts, hintUsed, title, type } } }
+  // { lastSolved, streak, bestStreak,
+  //   solved: { 'YYYY-MM-DD': { attempts, hintUsed, title, type, timeMs } },
+  //   startedAt: { 'YYYY-MM-DD': epochMs },   // first-try timer start
+  //   pendingResult: { date, timeMs, attempts, hintUsed } | null }
   function loadDailyRecord() {
-    var fallback = { lastSolved: null, streak: 0, bestStreak: 0, solved: {} };
+    var fallback = {
+      lastSolved: null, streak: 0, bestStreak: 0,
+      solved: {}, startedAt: {}, pendingResult: null
+    };
     try {
       var parsed = JSON.parse(store(DAILY_KEY) || 'null');
       if (parsed && typeof parsed === 'object') {
@@ -3894,6 +3901,8 @@
         fallback.streak = parsed.streak || 0;
         fallback.bestStreak = parsed.bestStreak || 0;
         fallback.solved = parsed.solved || {};
+        fallback.startedAt = parsed.startedAt || {};
+        fallback.pendingResult = parsed.pendingResult || null;
       }
     } catch (e) { /* fresh record */ }
     return fallback;
@@ -3928,7 +3937,7 @@
     return puzzles[hash % puzzles.length];
   }
 
-  function recordDailySolve(puzzle, attempts, hintUsed) {
+  function recordDailySolve(puzzle, attempts, hintUsed, timeMs) {
     var record = loadDailyRecord();
     var today = todayKey();
     if (record.solved[today]) return record; // already counted today
@@ -3939,10 +3948,29 @@
     record.lastSolved = today;
     record.solved[today] = {
       attempts: attempts, hintUsed: !!hintUsed,
-      title: puzzle.title || '', type: puzzleType(puzzle)
+      title: puzzle.title || '', type: puzzleType(puzzle),
+      timeMs: timeMs || null
+    };
+    // Kept until the leaderboard accepts it, so a dropped connection
+    // or a missing name never loses the first-try result.
+    record.pendingResult = {
+      date: today, timeMs: timeMs || null,
+      attempts: attempts, hintUsed: !!hintUsed
     };
     saveDailyRecord(record);
     return record;
+  }
+
+  function formatElapsed(ms) {
+    if (ms == null || !isFinite(ms)) return '--:--';
+    var totalTenths = Math.max(0, Math.floor(ms / 100));
+    var tenths = totalTenths % 10;
+    var totalSec = Math.floor(totalTenths / 10);
+    var sec = totalSec % 60;
+    var min = Math.floor(totalSec / 60) % 60;
+    var hours = Math.floor(totalSec / 3600);
+    function pad(n) { return (n < 10 ? '0' : '') + n; }
+    return (hours ? hours + ':' + pad(min) : min) + ':' + pad(sec) + '.' + tenths;
   }
 
   function dailyCardHTML() {
@@ -3951,16 +3979,24 @@
     if (!puzzle) return '';
     var record = loadDailyRecord();
     var done = record.solved[today];
+    var startedAt = record.startedAt[today];
     var streak = effectiveStreak(record);
     var status;
     if (done) {
       status = '✓ Solved today' +
-        (done.attempts > 1 ? ' in ' + done.attempts + ' tries' : ' first try') +
-        (done.hintUsed ? ' (with a hint)' : '') + '.';
-    } else if (streak > 0) {
-      status = '🔥 ' + streak + '-day streak — keep it going!';
+        (done.timeMs ? ' in ' + formatElapsed(done.timeMs) : '') +
+        (done.attempts > 1 ? ' (' + done.attempts + ' tries' : ' (first try') +
+        (done.hintUsed ? ', with a hint)' : ')') + '.';
+    } else if (startedAt) {
+      status = '⏱ Your timer is already running — ' +
+        '<span id="daily-card-elapsed">' +
+        formatElapsed(Date.now() - startedAt) + '</span> so far. ' +
+        'First try counts, so finish when you are ready.';
     } else {
-      status = 'One puzzle a day, same for the whole family. No clock.';
+      status = '🏆 Fastest solve wins the day. ' +
+        '<strong>First try counts — the timer starts the moment you ' +
+        'open today\'s puzzle</strong>, and leaving does not stop it.';
+      if (streak > 0) status += ' 🔥 ' + streak + '-day streak — keep it going!';
     }
     if (record.bestStreak > 1 && streak !== record.bestStreak) {
       status += ' Best streak: ' + record.bestStreak + ' days.';
@@ -3972,11 +4008,16 @@
       esc(puzzleKindLabel(puzzle)) + '</span></span>' +
       (done ? '<span class="daily-check" aria-label="Solved">✓</span>' : '') +
       '</div>' +
-      '<p class="daily-status">' + esc(status) + '</p>' +
+      '<p class="daily-status">' + status + '</p>' +
       '<div class="btn-row"><button type="button" class="big-btn btn-primary" ' +
       'data-action="start-daily">' +
-      (done ? 'Replay today\'s puzzle (practice)' : 'Play today\'s puzzle') +
-      '</button></div></div>';
+      (done ? 'Replay today\'s puzzle (practice)'
+        : startedAt ? 'Continue today\'s puzzle ⏱'
+        : 'Start today\'s puzzle — timer starts now') +
+      '</button>' +
+      '<button type="button" class="big-btn btn-secondary" ' +
+      'data-action="open-daily-leaderboard">🏆 Leaderboard</button>' +
+      '</div></div>';
   }
 
   function startDaily() {
@@ -3986,14 +4027,26 @@
       toast('No puzzles loaded yet — try another way to play.');
       return;
     }
+    var today = todayKey();
     var record = loadDailyRecord();
+    var practice = !!record.solved[today];
+    // First-try timer (Jaylen, 2026-12-26): starts the first time
+    // today's puzzle is opened and is saved on the device, so
+    // leaving, refreshing, or reopening never resets it.
+    if (!practice && !record.startedAt[today]) {
+      record.startedAt[today] = Date.now();
+      saveDailyRecord(record);
+    }
     S.puzzle = {
       mode: 'daily',
+      dailyDate: today,
+      startedAt: practice ? null : record.startedAt[today],
+      finishedElapsedMs: null,
       list: [puzzle],
       idx: 0,
       score: 0,
       attempted: 0,
-      deadline: null, // no clock on the Daily
+      deadline: null, // Daily counts up (startedAt), Rush counts down
       over: false,
       busy: false,
       state: null,
@@ -4003,7 +4056,7 @@
       solutionStep: 0,
       attempts: 0,
       hintUsed: false,
-      practice: !!record.solved[todayKey()],
+      practice: practice,
       message: '',
       messageKind: '',
       hintText: '',
@@ -4030,6 +4083,9 @@
     }
     S.puzzle = {
       mode: 'rush',
+      dailyDate: null,
+      startedAt: null,
+      finishedElapsedMs: null,
       list: shuffle(puzzles),
       idx: 0,
       score: 0,
@@ -4143,6 +4199,12 @@
     var solutionDone = usesSolution &&
       pz.solutionStep >= pz.current.solution.length - 1;
     if (isMate || solutionDone) {
+      // Freeze the Daily timer on the solving move itself, not after
+      // the celebration pause.
+      if (pz.mode === 'daily' && !pz.practice && pz.startedAt
+          && pz.finishedElapsedMs == null) {
+        pz.finishedElapsedMs = Math.max(1000, Date.now() - pz.startedAt);
+      }
       pz.state = applyMove(pz.state, move);
       pz.busy = true;
       pz.hintSq = null;
@@ -4213,41 +4275,222 @@
     renderPuzzle();
   }
 
+  /* ----- Daily leaderboard (fastest first try wins the day) ----- */
+
+  function medalFor(rank) {
+    return rank === 1 ? '🥇' : rank === 2 ? '🥈' : rank === 3 ? '🥉'
+      : '#' + rank;
+  }
+
+  function dailyBoardsHTML(data, dateKey) {
+    if (!data || !data.ok) {
+      return '<div class="daily-board"><h3>🏆 Leaderboard</h3>' +
+        '<p class="muted">Leaderboard unavailable right now — ' +
+        'your time is saved on this device and will be sent when ' +
+        'the clubhouse is reachable.</p></div>';
+    }
+    var board = data.board || [];
+    var todayRows = board.length
+      ? board.map(function (r) {
+          return '<tr' + (r.you ? ' class="daily-you"' : '') + '>' +
+            '<td class="daily-place">' + medalFor(r.rank) + '</td>' +
+            '<td>' + esc(r.name) + (r.you ? ' (you)' : '') + '</td>' +
+            '<td class="daily-time">' + formatElapsed(r.timeMs) + '</td>' +
+            '<td>' + r.attempts + (r.attempts === 1 ? ' try' : ' tries') +
+            (r.hintUsed ? ' 💡' : '') + '</td></tr>';
+        }).join('')
+      : '<tr><td colspan="4" class="muted">Nobody has solved it yet today — ' +
+        'first place is wide open!</td></tr>';
+    var totals = data.totals || [];
+    var totalRows = totals.length
+      ? totals.map(function (r) {
+          return '<tr' + (r.you ? ' class="daily-you"' : '') + '>' +
+            '<td>' + esc(r.name) + (r.you ? ' (you)' : '') + '</td>' +
+            '<td>🥇×' + r.firsts + '</td><td>🥈×' + r.seconds + '</td>' +
+            '<td>🥉×' + r.thirds + '</td>' +
+            '<td>' + r.solves + (r.solves === 1 ? ' solve' : ' solves') + '</td>' +
+            '<td class="daily-time">' +
+            (r.bestTimeMs ? formatElapsed(r.bestTimeMs) : '—') + '</td></tr>';
+        }).join('')
+      : '<tr><td colspan="6" class="muted">No results yet — ' +
+        'today could be the first name on the board.</td></tr>';
+    return '<div class="daily-board"><h3>🏆 ' +
+      esc(prettyDateKey(dateKey || data.date || todayKey())) + '</h3>' +
+      '<table class="daily-table"><thead><tr><th>Place</th><th>Who</th>' +
+      '<th>Time</th><th>Tries</th></tr></thead><tbody>' + todayRows +
+      '</tbody></table>' +
+      '<h3>👑 All-time podium</h3>' +
+      '<table class="daily-table"><thead><tr><th>Who</th><th>1st</th>' +
+      '<th>2nd</th><th>3rd</th><th>Solves</th><th>Best</th></tr></thead>' +
+      '<tbody>' + totalRows + '</tbody></table>' +
+      '<p class="muted daily-board-note">💡 = used a hint. ' +
+      'Only your first try each day counts.</p></div>';
+  }
+
+  function paintDailyBoards(data, dateKey) {
+    var slot = document.getElementById('daily-boards-slot');
+    if (slot) slot.innerHTML = dailyBoardsHTML(data, dateKey);
+  }
+
+  // Send the saved first-try result. Safe to call repeatedly: the
+  // server keeps only the first submission per day/device.
+  function submitPendingDailyResult() {
+    var record = loadDailyRecord();
+    var pending = record.pendingResult;
+    if (!pending || !pending.timeMs) return Promise.resolve(null);
+    if (!S.name || !S.name.trim()) return Promise.resolve(null);
+    return fetch(apiBase() + '/api/daily-result', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: deviceId(), name: S.name, date: pending.date,
+        timeMs: pending.timeMs, attempts: pending.attempts,
+        hintUsed: pending.hintUsed
+      })
+    }).then(function (r) { return r.json(); })
+      .then(function (data) {
+        if (data && data.ok) {
+          var fresh = loadDailyRecord();
+          if (fresh.pendingResult && fresh.pendingResult.date === pending.date) {
+            fresh.pendingResult = null;
+            saveDailyRecord(fresh);
+          }
+        }
+        return data;
+      })
+      .catch(function () { return null; });
+  }
+
+  function fetchDailyLeaderboard(dateKey) {
+    return fetch(apiBase() + '/api/daily-leaderboard?date=' +
+      encodeURIComponent(dateKey) + '&device=' +
+      encodeURIComponent(deviceId()))
+      .then(function (r) { return r.json(); })
+      .catch(function () { return null; });
+  }
+
+  // Standalone leaderboard screen. Viewing it never starts the timer.
+  function renderDailyLeaderboard() {
+    S.screen = 'daily-leaderboard';
+    var today = todayKey();
+    appEl.innerHTML = topBarHTML() +
+      '<div class="card daily-board-card">' +
+      '<h1 class="center">☀ Daily Puzzle Leaderboard</h1>' +
+      '<p class="center muted">Fastest first try wins the day. ' +
+      'Looking at this page does <strong>not</strong> start your timer — ' +
+      'that only happens when you open the puzzle.</p>' +
+      '<div id="daily-boards-slot"><p class="center muted">' +
+      'Asking the clubhouse…</p></div>' +
+      '<div class="btn-row" style="justify-content:center">' +
+      '<button type="button" class="big-btn btn-secondary" ' +
+      'data-action="refresh-daily-leaderboard">Refresh</button>' +
+      '<button type="button" class="big-btn btn-primary" ' +
+      'data-action="go-home">Back to Home</button>' +
+      '</div></div>';
+    window.scrollTo(0, 0);
+    // If a result is still waiting to be sent, send it first so the
+    // board already includes it.
+    submitPendingDailyResult().then(function (sent) {
+      if (S.screen !== 'daily-leaderboard') return;
+      if (sent && sent.ok && sent.date === today) {
+        paintDailyBoards(sent, today);
+        return;
+      }
+      fetchDailyLeaderboard(today).then(function (data) {
+        if (S.screen === 'daily-leaderboard') paintDailyBoards(data, today);
+      });
+    });
+  }
+
   function finishDaily() {
     var pz = S.puzzle;
     if (!pz || pz.mode !== 'daily') return;
     pz.over = true;
     pz.busy = false;
     clearBoardTaps();
+    var today = pz.dailyDate || todayKey();
+    var elapsedMs = pz.practice ? null
+      : (pz.finishedElapsedMs != null ? pz.finishedElapsedMs
+        : pz.startedAt ? Math.max(1000, Date.now() - pz.startedAt) : null);
     var record = pz.practice
       ? loadDailyRecord()
-      : recordDailySolve(pz.current, pz.attempts + 1, pz.hintUsed);
+      : recordDailySolve(pz.current, pz.attempts + 1, pz.hintUsed, elapsedMs);
     var streak = effectiveStreak(record);
+    var needsName = !pz.practice && (!S.name || !S.name.trim());
     S.screen = 'puzzle-done';
     appEl.innerHTML = topBarHTML() +
       '<div class="result-banner" role="status">' +
       '<div class="result-big">☀ Daily Puzzle solved!</div>' +
       '<div class="result-sub">' + esc(pz.current.title || '') + ' · ' +
       esc(puzzleKindLabel(pz.current)) + '</div>' +
+      (pz.practice
+        ? '<p class="daily-done-line">Practice replay — today\'s ' +
+          'first-try result was already counted.</p>'
+        : '<p class="daily-your-time">⏱ Your time: <strong>' +
+          formatElapsed(elapsedMs) + '</strong></p>' +
+          '<p class="daily-done-line" id="daily-rank-line">' +
+          (needsName ? 'Your time is saved on this device.'
+            : 'Sending your time to the leaderboard…') + '</p>') +
       '<p class="daily-done-line">' +
       (streak > 1
         ? '🔥 ' + streak + '-day streak! Come back tomorrow to keep it alive.'
         : 'Come back tomorrow for a new one — that is how a streak starts.') +
-      '</p>' +
-      '<p class="daily-done-line">' +
-      (pz.practice
-        ? 'Practice replay — today\'s result was already counted.'
-        : 'Solved in ' + (pz.attempts + 1) +
-          (pz.attempts === 0 ? ' try' : ' tries') +
-          (pz.hintUsed ? ', with a hint.' : ', no hint needed.')) +
       (record.bestStreak > 1 ? ' Best streak: ' + record.bestStreak + ' days.' : '') +
       '</p>' +
+      (needsName
+        ? '<div class="daily-name-box">' +
+          '<p class="daily-done-line"><strong>One thing first:</strong> ' +
+          'what name should go on the leaderboard?</p>' +
+          '<div class="field"><label for="daily-name-input">Your name</label>' +
+          '<input class="text-input" id="daily-name-input" type="text" ' +
+          'autocomplete="name" maxlength="24" placeholder="e.g. Grandpa"></div>' +
+          '<div class="btn-row"><button type="button" ' +
+          'class="big-btn btn-primary" data-action="submit-daily-name">' +
+          'Put my time on the board</button></div></div>'
+        : '') +
+      '<div id="daily-boards-slot">' +
+      (pz.practice || needsName ? ''
+        : '<p class="center muted">Asking the clubhouse…</p>') +
+      '</div>' +
       '<div class="btn-row" style="justify-content:center">' +
       '<button type="button" class="big-btn btn-primary" data-action="go-home">Back to Home</button>' +
       '<button type="button" class="big-btn btn-secondary" data-action="start-puzzle">Puzzle Rush</button>' +
       '<button type="button" class="big-btn btn-ghost" data-action="start-daily">Replay (practice)</button>' +
       '</div></div>';
     window.scrollTo(0, 0);
+    if (!pz.practice && !needsName) sendDailyAndPaint(today);
+    if (pz.practice) {
+      fetchDailyLeaderboard(today).then(function (data) {
+        if (S.screen === 'puzzle-done') paintDailyBoards(data, today);
+      });
+    }
+  }
+
+  // Submit (if pending) then paint boards + rank on the solve screen.
+  function sendDailyAndPaint(today) {
+    submitPendingDailyResult().then(function (sent) {
+      if (S.screen !== 'puzzle-done') return;
+      var rankLine = document.getElementById('daily-rank-line');
+      if (sent && sent.ok) {
+        if (rankLine) {
+          rankLine.innerHTML = sent.yourRank
+            ? medalFor(sent.yourRank) + ' You are <strong>#' + sent.yourRank +
+              '</strong> today' +
+              (sent.recorded === false
+                ? ' (your first result today already counted).' : '!')
+            : 'Your time is on the board!';
+        }
+        paintDailyBoards(sent, today);
+        return;
+      }
+      if (rankLine) {
+        rankLine.innerHTML = 'Leaderboard unavailable right now — your ' +
+          'time is saved and will be sent next time. ' +
+          '<button type="button" class="big-btn btn-secondary" ' +
+          'data-action="retry-daily-submit">Try again</button>';
+      }
+      paintDailyBoards(null, today);
+    });
   }
 
   function endPuzzle() {
@@ -4274,6 +4517,22 @@
 
   function updatePuzzleClock() {
     var pz = S.puzzle;
+    // Daily first-try timer: repaint the text only, never the board.
+    if (S.screen === 'puzzle' && pz && pz.mode === 'daily'
+        && !pz.practice && pz.startedAt && !pz.over) {
+      var timerEl = document.getElementById('daily-timer');
+      if (timerEl) timerEl.textContent = '⏱ ' + formatElapsed(Date.now() - pz.startedAt);
+    }
+    if (S.screen === 'home') {
+      var cardEl = document.getElementById('daily-card-elapsed');
+      if (cardEl) {
+        var rec = loadDailyRecord();
+        var started = rec.startedAt[todayKey()];
+        if (started && !rec.solved[todayKey()]) {
+          cardEl.textContent = formatElapsed(Date.now() - started);
+        }
+      }
+    }
     if (!pz || S.screen !== 'puzzle' || pz.mode !== 'rush') return;
     var remaining = pz.deadline - Date.now();
     var el = document.getElementById('puzzle-clock');
@@ -4298,7 +4557,10 @@
       '<p>You are <strong>' + colorWord(pz.playerColor) + '</strong>. ' +
       esc(puzzleGoalText(pz.current)) + '</p>' +
       (isDaily && pz.practice
-        ? '<p class="muted">Practice replay — today\'s result is already counted.</p>' : '') +
+        ? '<p class="muted">Practice replay — today\'s first-try result is already counted. No timer pressure.</p>'
+        : isDaily
+          ? '<p class="muted">⏱ First try counts — your timer is running. Fastest solve wins the day!</p>'
+          : '') +
       (pz.hintText ? '<p><strong>Hint:</strong> ' + esc(pz.hintText) + '</p>' : '') +
       '<div class="btn-row">' +
       '<button type="button" class="big-btn btn-secondary" data-action="puzzle-hint">Hint</button>' +
@@ -4314,10 +4576,13 @@
       '<div class="game-layout"><div class="board-col">' +
       '<div class="puzzle-head">' +
       (isDaily
-        ? '<div class="score-big">☀ ' + esc(prettyDateKey(todayKey())) + '</div>' +
-          '<div class="daily-streak-chip">' +
-          (streak > 0 ? '🔥 ' + streak + '-day streak' : 'No clock — take your time') +
-          '</div>'
+        ? '<div class="score-big">☀ ' + esc(prettyDateKey(pz.dailyDate || todayKey())) + '</div>' +
+          (pz.practice
+            ? '<div class="daily-streak-chip">Practice — no timer</div>'
+            : '<div class="daily-timer" id="daily-timer" aria-label="Your time so far">⏱ ' +
+              formatElapsed(pz.startedAt ? Date.now() - pz.startedAt : 0) + '</div>') +
+          (streak > 0
+            ? '<div class="daily-streak-chip">🔥 ' + streak + '-day streak</div>' : '')
         : '<div class="score-big">Solved: ' + pz.score + '</div>' +
           '<div class="clock running" id="puzzle-clock" aria-label="Time left">3:00</div>') +
       '</div>' +
@@ -4545,6 +4810,36 @@
       case 'start-daily':
         readNameInput();
         startDaily();
+        break;
+
+      case 'open-daily-leaderboard':
+        readNameInput();
+        renderDailyLeaderboard();
+        break;
+
+      case 'refresh-daily-leaderboard':
+        renderDailyLeaderboard();
+        break;
+
+      case 'submit-daily-name': {
+        var dailyNameInput = document.getElementById('daily-name-input');
+        var dailyName = dailyNameInput
+          ? dailyNameInput.value.trim().slice(0, 24) : '';
+        if (!dailyName) {
+          toast('Type your name first — so family knows whose time it is.');
+          if (dailyNameInput) dailyNameInput.focus();
+          break;
+        }
+        S.name = dailyName;
+        store('fc-name', S.name);
+        var nameBox = document.querySelector('.daily-name-box');
+        if (nameBox) nameBox.remove();
+        sendDailyAndPaint(todayKey());
+        break;
+      }
+
+      case 'retry-daily-submit':
+        sendDailyAndPaint(todayKey());
         break;
 
       case 'share-room':

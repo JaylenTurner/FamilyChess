@@ -10,6 +10,9 @@
 const { spawn } = require('child_process');
 const path = require('path');
 const WebSocket = require(path.join(__dirname, '..', 'server', 'node_modules', 'ws'));
+// Daily leaderboard pure helpers; no DB in tests, ever.
+delete process.env.DATABASE_URL;
+const daily = require(path.join(__dirname, '..', 'server', 'server.js'));
 
 const PORT = 10123;
 const URL = `ws://127.0.0.1:${PORT}`;
@@ -777,10 +780,106 @@ async function testRoomsLobby() {
   }
 }
 
+// Daily Puzzle leaderboard: validation, ranking, podium totals, and
+// graceful degradation when no database is configured. The first-try
+// rule itself is the DB primary key + ON CONFLICT DO NOTHING (db.js);
+// here we verify the payload shaping that reports recorded/rank and
+// that device ids never leak into API output.
+async function testDailyLeaderboard() {
+  console.log('\n11. daily puzzle leaderboard');
+  const today = '2026-12-26';
+  const good = {
+    deviceId: 'dev-test-1234', name: ' Grandpa<script> ',
+    date: today, timeMs: 45200, attempts: 2, hintUsed: true,
+  };
+  const checked = daily.validateDailyResult(good, today);
+  assert(checked.ok && checked.value.name === 'Grandpascript',
+    'daily result validates + name sanitized');
+  assert(daily.validateDailyResult({ ...good, date: '2026-12-25' }, today).ok,
+    'yesterday accepted (timezone window)');
+  assert(daily.validateDailyResult({ ...good, date: '2026-12-27' }, today).ok,
+    'tomorrow accepted (timezone window)');
+  assert(!daily.validateDailyResult({ ...good, date: '2026-12-20' }, today).ok,
+    'old date rejected');
+  assert(!daily.validateDailyResult({ ...good, date: '2026-02-30' }, today).ok,
+    'impossible date rejected');
+  assert(!daily.validateDailyResult({ ...good, timeMs: 500 }, today).ok,
+    'too-fast time rejected');
+  assert(!daily.validateDailyResult({ ...good, timeMs: 3600001 }, today).ok,
+    'too-slow time rejected');
+  assert(!daily.validateDailyResult({ ...good, timeMs: 45.2 }, today).ok,
+    'non-integer time rejected');
+  assert(!daily.validateDailyResult({ ...good, attempts: 0 }, today).ok,
+    'zero attempts rejected');
+  assert(!daily.validateDailyResult({ ...good, attempts: 101 }, today).ok,
+    'too many attempts rejected');
+  assert(!daily.validateDailyResult({ ...good, deviceId: 'x' }, today).ok,
+    'bad device id rejected');
+  assert(daily.validateDailyResult({ ...good, hintUsed: 'yes' }, today).value.hintUsed === false,
+    'hintUsed only true when boolean true');
+  assert(daily.isRealDateKey('2026-12-26') && !daily.isRealDateKey('26-12-2026'),
+    'date key format checked');
+  assert(/^\d{4}-\d{2}-\d{2}$/.test(daily.easternDateKey(new Date())),
+    'eastern date key format');
+
+  const rows = [
+    { device_id: 'dev-bbb', name: 'Lee', time_ms: 60000, attempts: 1, hint_used: false, solved_at: '2026-12-26T15:00:00Z' },
+    { device_id: 'dev-aaa', name: 'Jaylen', time_ms: 45200, attempts: 2, hint_used: true, solved_at: '2026-12-26T16:00:00Z' },
+    { device_id: 'dev-ccc', name: 'AC', time_ms: 45200, attempts: 1, hint_used: false, solved_at: '2026-12-26T14:00:00Z' },
+  ];
+  const board = daily.rankDailyBoard(rows, 'dev-aaa');
+  assert(board.map((r) => r.name).join(',') === 'AC,Jaylen,Lee',
+    'board ranked fastest first, ties by earlier solve');
+  assert(board[1].rank === 2 && board[1].you === true && board[0].you === false,
+    'your row flagged with rank');
+  assert(!JSON.stringify(board).includes('dev-'),
+    'board output contains no device ids');
+
+  const totals = daily.shapeDailyTotals([
+    { device_id: 'dev-aaa', name: 'Jaylen', firsts: 2, seconds: 1, thirds: 0, solves: 5, best_time_ms: 30000 },
+    { device_id: 'dev-bbb', name: 'Lee', firsts: 2, seconds: 3, thirds: 1, solves: 7, best_time_ms: 28000 },
+    { device_id: 'dev-ccc', name: 'AC', firsts: 5, seconds: 0, thirds: 0, solves: 5, best_time_ms: 41000 },
+  ], 'dev-bbb');
+  assert(totals.map((r) => r.name).join(',') === 'AC,Lee,Jaylen',
+    'totals sorted by 1sts, then 2nds, then 3rds');
+  assert(totals[1].you === true && totals[1].firsts === 2 && totals[1].solves === 7,
+    'totals carry podium counts + you flag');
+  assert(!JSON.stringify(totals).includes('dev-'),
+    'totals output contains no device ids');
+
+  const payload = daily.dailyBoardPayload(today,
+    { boardRows: rows, totalsRows: [] }, 'dev-aaa', false);
+  assert(payload.ok && payload.recorded === false && payload.yourRank === 2,
+    'repeat submission payload: recorded false, first rank kept');
+
+  // HTTP layer with no DATABASE_URL: degrade, never crash or fake data.
+  const boardRes = await fetch(
+    `http://127.0.0.1:${PORT}/api/daily-leaderboard?date=${daily.easternDateKey()}&device=dev-test-1234`);
+  const boardData = await boardRes.json();
+  assert(boardRes.status === 200 && boardData.ok === false && boardData.central === false,
+    'leaderboard GET degrades without DB');
+  const badDateRes = await fetch(
+    `http://127.0.0.1:${PORT}/api/daily-leaderboard?date=nope`);
+  assert(badDateRes.status === 400, 'leaderboard GET rejects bad date');
+  const postRes = await fetch(`http://127.0.0.1:${PORT}/api/daily-result`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...good, date: daily.easternDateKey() }),
+  });
+  const postData = await postRes.json();
+  assert(postRes.status === 200 && postData.ok === false && postData.central === false,
+    'daily result POST degrades without DB');
+  const badPostRes = await fetch(`http://127.0.0.1:${PORT}/api/daily-result`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...good, timeMs: 10 }),
+  });
+  assert(badPostRes.status === 400, 'daily result POST validates before DB check');
+}
+
+
 async function main() {
   const serverPath = path.join(__dirname, '..', 'server', 'server.js');
   const child = spawn(process.execPath, [serverPath], {
-    env: { ...process.env, PORT: String(PORT), GRACE_MS: '300' },
+    env: { ...process.env, PORT: String(PORT), GRACE_MS: '300', DATABASE_URL: '' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stdout.on('data', (d) => process.stdout.write(`[server] ${d}`));
@@ -790,7 +889,7 @@ async function main() {
     await waitForServer(child);
     console.log('health check GET / -> ok');
 
-    const tests = [testDuel, testKoth, testTournament, testRoundRobin, testReconnect, testClaimForfeit, testExtras, testDuelSpectator, testTimeRequest, testRoomsLobby];
+    const tests = [testDuel, testKoth, testTournament, testRoundRobin, testReconnect, testClaimForfeit, testExtras, testDuelSpectator, testTimeRequest, testRoomsLobby, testDailyLeaderboard];
     for (const t of tests) {
       try {
         await t();

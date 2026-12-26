@@ -52,6 +52,22 @@ function ensureSchema() {
           played_at TIMESTAMPTZ NOT NULL DEFAULT now()
         )`;
       await sql`ALTER TABLE games ADD COLUMN IF NOT EXISTS start_fen TEXT`;
+      // Daily Puzzle leaderboard (Jaylen, 2026-12-26): one row per
+      // player per day — the primary key IS the first-try rule.
+      await sql`
+        CREATE TABLE IF NOT EXISTS daily_results (
+          puzzle_date DATE NOT NULL,
+          device_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          time_ms INT NOT NULL,
+          attempts INT NOT NULL,
+          hint_used BOOLEAN NOT NULL DEFAULT FALSE,
+          solved_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          PRIMARY KEY (puzzle_date, device_id)
+        )`;
+      await sql`
+        CREATE INDEX IF NOT EXISTS daily_results_date_time_idx
+          ON daily_results (puzzle_date, time_ms, solved_at)`;
       return true;
     })().catch((err) => {
       console.error('db: schema init failed:', err.message);
@@ -238,6 +254,19 @@ async function claimProfile(code, newDeviceId, name) {
   await sql`UPDATE games SET white_device = ${newDeviceId} WHERE white_device = ${old.device_id}`;
   await sql`UPDATE games SET black_device = ${newDeviceId} WHERE black_device = ${old.device_id}`;
   await sql`UPDATE games SET winner_device = ${newDeviceId} WHERE winner_device = ${old.device_id}`;
+  // Daily Puzzle results follow too; if both devices solved the same
+  // day, the new device's row wins (first-try key would collide).
+  try {
+    await sql`
+      DELETE FROM daily_results old
+      WHERE old.device_id = ${old.device_id}
+        AND EXISTS (SELECT 1 FROM daily_results cur
+                    WHERE cur.device_id = ${newDeviceId}
+                      AND cur.puzzle_date = old.puzzle_date)`;
+    await sql`UPDATE daily_results SET device_id = ${newDeviceId} WHERE device_id = ${old.device_id}`;
+  } catch (err) {
+    console.error('db: claim daily_results merge failed:', err.message);
+  }
   // Keep the original profile code on the merged identity.
   await sql`DELETE FROM players WHERE device_id = ${old.device_id}`;
   await sql`UPDATE players SET profile_code = ${formatted},
@@ -266,6 +295,78 @@ async function gameById(id) {
   };
 }
 
+// ---- Daily Puzzle leaderboard -------------------------------------------
+// Rows returned here still carry device_id so the server can flag the
+// caller's own row; server.js strips ids before anything is sent out.
+
+async function dailyBoardRows(date) {
+  return sql`
+    SELECT device_id, name, time_ms, attempts, hint_used, solved_at
+    FROM daily_results
+    WHERE puzzle_date = ${date}
+    ORDER BY time_ms ASC, solved_at ASC`;
+}
+
+async function dailyTotalsRows() {
+  return sql`
+    WITH ranked AS (
+      SELECT device_id, time_ms,
+        ROW_NUMBER() OVER (
+          PARTITION BY puzzle_date
+          ORDER BY time_ms ASC, solved_at ASC
+        ) AS place
+      FROM daily_results
+    ),
+    agg AS (
+      SELECT device_id,
+        COUNT(*) FILTER (WHERE place = 1) AS firsts,
+        COUNT(*) FILTER (WHERE place = 2) AS seconds,
+        COUNT(*) FILTER (WHERE place = 3) AS thirds,
+        COUNT(*) AS solves,
+        MIN(time_ms) AS best_time_ms
+      FROM ranked
+      GROUP BY device_id
+    ),
+    latest AS (
+      SELECT DISTINCT ON (device_id) device_id, name
+      FROM daily_results
+      ORDER BY device_id, solved_at DESC
+    )
+    SELECT agg.device_id, latest.name, agg.firsts, agg.seconds,
+           agg.thirds, agg.solves, agg.best_time_ms
+    FROM agg
+    JOIN latest ON latest.device_id = agg.device_id
+    ORDER BY agg.firsts DESC, agg.seconds DESC, agg.thirds DESC,
+             agg.solves DESC, agg.best_time_ms ASC`;
+}
+
+// Record a first-try Daily solve. ON CONFLICT DO NOTHING is the
+// enforcement: a second submission for the same day/device is ignored
+// and reported as recorded:false. Returns null when DB is unavailable.
+async function recordDailyResult(rec) {
+  if (!sql) return null;
+  if (!(await ensureSchema())) return null;
+  await upsertPlayer(rec.deviceId, rec.name);
+  const inserted = await sql`
+    INSERT INTO daily_results
+      (puzzle_date, device_id, name, time_ms, attempts, hint_used)
+    VALUES (${rec.date}, ${rec.deviceId}, ${rec.name},
+            ${rec.timeMs}, ${rec.attempts}, ${!!rec.hintUsed})
+    ON CONFLICT (puzzle_date, device_id) DO NOTHING
+    RETURNING device_id`;
+  const boardRows = await dailyBoardRows(rec.date);
+  const totalsRows = await dailyTotalsRows();
+  return { recorded: inserted.length > 0, boardRows, totalsRows };
+}
+
+async function dailyLeaderboard(date) {
+  if (!sql) return null;
+  if (!(await ensureSchema())) return null;
+  const boardRows = await dailyBoardRows(date);
+  const totalsRows = await dailyTotalsRows();
+  return { boardRows, totalsRows };
+}
+
 module.exports = {
   enabled: () => !!sql,
   ensureSchema,
@@ -275,4 +376,6 @@ module.exports = {
   profileFor,
   claimProfile,
   gameById,
+  recordDailyResult,
+  dailyLeaderboard,
 };

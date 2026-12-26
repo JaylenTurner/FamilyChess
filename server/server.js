@@ -91,6 +91,119 @@ function sanitizeDeviceId(id) {
   return (typeof id === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(id)) ? id : null;
 }
 
+// ------------------------------------------------- Daily Puzzle board
+// Pure helpers (unit-tested in tests/server.test.js). The Daily date
+// rolls over on Eastern time, matching the morning puzzle job; the
+// ±1 day acceptance window covers family in other time zones whose
+// local "today" differs from Eastern's.
+
+function easternDateKey(date) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(date || new Date());
+  const by = {};
+  for (const p of parts) by[p.type] = p.value;
+  return `${by.year}-${by.month}-${by.day}`;
+}
+
+function isRealDateKey(key) {
+  if (typeof key !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(key)) return false;
+  const [y, m, d] = key.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1
+    && dt.getUTCDate() === d;
+}
+
+function dateKeyDiffDays(a, b) { // a - b, in whole days
+  const pa = a.split('-').map(Number);
+  const pb = b.split('-').map(Number);
+  return Math.round(
+    (Date.UTC(pa[0], pa[1] - 1, pa[2]) - Date.UTC(pb[0], pb[1] - 1, pb[2]))
+    / 86400000);
+}
+
+// Validate a POST /api/daily-result body. Returns {ok, value} or
+// {ok:false, error}. `todayKey` is injectable for tests.
+function validateDailyResult(body, todayKey) {
+  const msg = (body && typeof body === 'object') ? body : {};
+  const deviceId = sanitizeDeviceId(msg.deviceId || '');
+  if (!deviceId) return { ok: false, error: 'invalid deviceId' };
+  const date = typeof msg.date === 'string' ? msg.date : '';
+  if (!isRealDateKey(date)) return { ok: false, error: 'invalid date' };
+  const today = todayKey || easternDateKey();
+  if (Math.abs(dateKeyDiffDays(date, today)) > 1) {
+    return { ok: false, error: 'date out of range' };
+  }
+  if (!Number.isInteger(msg.timeMs) || msg.timeMs < 1000 || msg.timeMs > 3600000) {
+    return { ok: false, error: 'invalid timeMs' };
+  }
+  if (!Number.isInteger(msg.attempts) || msg.attempts < 1 || msg.attempts > 100) {
+    return { ok: false, error: 'invalid attempts' };
+  }
+  return {
+    ok: true,
+    value: {
+      deviceId,
+      name: sanitizeName(msg.name || 'Player'),
+      date,
+      timeMs: msg.timeMs,
+      attempts: msg.attempts,
+      hintUsed: msg.hintUsed === true,
+    },
+  };
+}
+
+// Rank one day's rows fastest-first. Device ids are used only to flag
+// the caller's row (`you`) and are never included in the output.
+function rankDailyBoard(rows, deviceId) {
+  return [...(rows || [])]
+    .sort((a, b) => (Number(a.time_ms) - Number(b.time_ms))
+      || (new Date(a.solved_at) - new Date(b.solved_at)))
+    .map((r, i) => ({
+      rank: i + 1,
+      name: r.name,
+      timeMs: Number(r.time_ms),
+      attempts: Number(r.attempts),
+      hintUsed: !!r.hint_used,
+      you: !!deviceId && r.device_id === deviceId,
+    }));
+}
+
+// All-time podium totals: most 1st places, then 2nds, then 3rds.
+function shapeDailyTotals(rows, deviceId) {
+  return [...(rows || [])]
+    .map((r) => ({
+      name: r.name,
+      firsts: Number(r.firsts) || 0,
+      seconds: Number(r.seconds) || 0,
+      thirds: Number(r.thirds) || 0,
+      solves: Number(r.solves) || 0,
+      bestTimeMs: r.best_time_ms == null ? null : Number(r.best_time_ms),
+      you: !!deviceId && r.device_id === deviceId,
+      _deviceId: r.device_id,
+    }))
+    .sort((a, b) => (b.firsts - a.firsts) || (b.seconds - a.seconds)
+      || (b.thirds - a.thirds) || (b.solves - a.solves)
+      || ((a.bestTimeMs ?? Infinity) - (b.bestTimeMs ?? Infinity)))
+    .map(({ _deviceId, ...rest }) => rest);
+}
+
+function dailyBoardPayload(date, data, deviceId, recorded) {
+  const board = rankDailyBoard(data.boardRows, deviceId);
+  const mine = board.find((r) => r.you);
+  const payload = {
+    ok: true,
+    central: true,
+    date,
+    board,
+    totals: shapeDailyTotals(data.totalsRows, deviceId),
+    yourRank: mine ? mine.rank : null,
+  };
+  if (recorded !== undefined) payload.recorded = recorded;
+  return payload;
+}
+
 function addPlayer(room, name, socket, spectator, deviceId) {
   const player = {
     id: randId('p_'),
@@ -1155,6 +1268,17 @@ function sendJson(res, status, obj) {
   res.end(JSON.stringify(obj));
 }
 
+// Read a small JSON POST body (same 4 KB cap the claim route always had).
+function readJsonBody(req, cb) {
+  let body = '';
+  req.on('data', (chunk) => { body += chunk; if (body.length > 4096) req.destroy(); });
+  req.on('end', () => {
+    try { cb(null, JSON.parse(body || '{}')); }
+    catch (err) { cb(err); }
+  });
+  req.on('error', cb);
+}
+
 const httpServer = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   if (req.method === 'OPTIONS') return sendJson(res, 204, {});
@@ -1184,16 +1308,48 @@ const httpServer = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, game });
     }
     if (req.method === 'POST' && url.pathname === '/api/claim') {
-      let body = '';
-      req.on('data', (chunk) => { body += chunk; if (body.length > 4096) req.destroy(); });
-      req.on('end', async () => {
+      readJsonBody(req, async (err, msg) => {
+        if (err) return sendJson(res, 400, { ok: false, error: 'bad request' });
         try {
-          const msg = JSON.parse(body || '{}');
           const deviceId = sanitizeDeviceId(msg.deviceId || '');
           const result = await db.claimProfile(msg.code, deviceId, sanitizeName(msg.name || 'Player'));
           sendJson(res, result.ok ? 200 : 400, result);
         } catch (_) {
           sendJson(res, 400, { ok: false, error: 'bad request' });
+        }
+      });
+      return;
+    }
+    // Daily Puzzle leaderboard (2026-12-26). First try only: the DB
+    // primary key (puzzle_date, device_id) + ON CONFLICT DO NOTHING
+    // means a repeat submission can never overwrite a faster/slower
+    // first result. Device ids never leave the server — rows carry a
+    // `you` flag computed here instead.
+    if (req.method === 'GET' && url.pathname === '/api/daily-leaderboard') {
+      const date = url.searchParams.get('date') || easternDateKey();
+      if (!isRealDateKey(date)) {
+        return sendJson(res, 400, { ok: false, error: 'invalid date' });
+      }
+      const deviceId = sanitizeDeviceId(url.searchParams.get('device') || '');
+      if (!db.enabled()) return sendJson(res, 200, { ok: false, central: false });
+      const data = await db.dailyLeaderboard(date);
+      if (!data) return sendJson(res, 200, { ok: false, central: false });
+      return sendJson(res, 200, dailyBoardPayload(date, data, deviceId));
+    }
+    if (req.method === 'POST' && url.pathname === '/api/daily-result') {
+      readJsonBody(req, async (err, msg) => {
+        if (err) return sendJson(res, 400, { ok: false, error: 'bad request' });
+        const checked = validateDailyResult(msg);
+        if (!checked.ok) return sendJson(res, 400, { ok: false, error: checked.error });
+        if (!db.enabled()) return sendJson(res, 200, { ok: false, central: false });
+        try {
+          const data = await db.recordDailyResult(checked.value);
+          if (!data) return sendJson(res, 200, { ok: false, central: false });
+          return sendJson(res, 200,
+            dailyBoardPayload(checked.value.date, data, checked.value.deviceId, data.recorded));
+        } catch (e) {
+          console.error('daily-result error:', e.message);
+          return sendJson(res, 500, { ok: false, error: 'server error' });
         }
       });
       return;
@@ -1308,4 +1464,9 @@ if (require.main === module) {
   });
 }
 
-module.exports = { httpServer, rooms, sanitizeName, insufficientMaterial, roomSummary, listRooms, canJoinRoom, canWatchRoom };
+module.exports = {
+  httpServer, rooms, sanitizeName, insufficientMaterial, roomSummary,
+  listRooms, canJoinRoom, canWatchRoom,
+  easternDateKey, isRealDateKey, validateDailyResult,
+  rankDailyBoard, shapeDailyTotals, dailyBoardPayload,
+};
