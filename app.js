@@ -4016,7 +4016,8 @@
     } else {
       status = '🏆 Fastest solve wins the day. ' +
         '<strong>First try counts — the timer starts the moment you ' +
-        'open today\'s puzzle</strong>, and leaving does not stop it.';
+        'open today\'s puzzle</strong>, and leaving does not stop it. ' +
+        'Wrong move +0:10, hint +0:30.';
       if (streak > 0) status += ' 🔥 ' + streak + '-day streak — keep it going!';
     }
     if (record.bestStreak > 1 && streak !== record.bestStreak) {
