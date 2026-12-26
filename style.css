@@ -1122,3 +1122,10 @@ table.standings tr.me td { background: var(--green-soft); font-weight: 800; }
   margin: 12px 0;
   word-break: break-word;
 }
+
+/* Double-tap must never zoom (Jaylen, 2026-12-25): rapid taps on
+   Prev/Next/Live, Confirm, or the board are game input, not zoom.
+   manipulation disables double-tap zoom while keeping pinch zoom. */
+button, a, input, select, textarea, label, .hist-btn, .big-btn {
+  touch-action: manipulation;
+}
