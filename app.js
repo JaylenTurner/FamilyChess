@@ -437,7 +437,13 @@
           if (rowIdx === 7) inner += '<span class="coord coord-file" aria-hidden="true">' + 'abcdefgh'[file] + '</span>';
         }
         btn.innerHTML = inner;
-        btn.addEventListener('click', function () { onSquareTap(sq); });
+        btn.addEventListener('click', function () {
+          // A pointer gesture already handled this tap/drag (see below);
+          // keyboard clicks have no pointer gesture and pass through.
+          if (dragState.suppressClickUntil > Date.now()) return;
+          onSquareTap(sq);
+        });
+        btn.addEventListener('pointerdown', function (e) { onSquarePointerDown(e, sq); });
         board.appendChild(btn);
       });
     });
@@ -502,6 +508,130 @@
     }
   }
 
+  /* Drag-to-move (Jaylen, 2026-12-25 — "both ways would be great, esp
+     with low time"): press a piece and drag it to its square, or keep
+     tapping piece-then-square. Both end in onSquareTap(), so preview /
+     Confirm / instant-move-on-low-time / premove all behave the same. */
+  var dragState = {
+    active: false, dragging: false, fromSq: null, startX: 0, startY: 0,
+    ghost: null, overSq: null, suppressClickUntil: 0
+  };
+
+  function draggableSq(sq) {
+    var opts = boardUI.current;
+    if (!opts || boardUI.preview || !opts.state) return false;
+    var piece = opts.state.board[sq];
+    if (!piece) return false;
+    if (canMoveNow()) return pieceColor(piece) === opts.state.turn;
+    return !!(opts.premoveColor && pieceColor(piece) === opts.premoveColor);
+  }
+
+  function squareEl(sq) {
+    return boardUI.slot
+      ? boardUI.slot.querySelector('.square[data-sq="' + sq + '"]') : null;
+  }
+
+  function onSquarePointerDown(e, sq) {
+    if (e.button != null && e.button > 0) return;
+    if (boardUI.preview) return;
+    dragState.active = true;
+    dragState.dragging = false;
+    dragState.fromSq = sq;
+    dragState.startX = e.clientX;
+    dragState.startY = e.clientY;
+    dragState.overSq = null;
+    // Pressing your piece selects it right away, so the dots show
+    // while you drag (and a plain tap still just selects).
+    if (draggableSq(sq) && boardUI.selected !== sq) {
+      boardUI.selected = sq;
+      refreshBoard();
+    }
+    window.addEventListener('pointermove', onDragMove, { passive: false });
+    window.addEventListener('pointerup', onDragEnd);
+    window.addEventListener('pointercancel', onDragCancel);
+  }
+
+  function onDragMove(e) {
+    if (!dragState.active) return;
+    if (!dragState.dragging) {
+      var dx = e.clientX - dragState.startX;
+      var dy = e.clientY - dragState.startY;
+      if (dx * dx + dy * dy < 64) return; // under 8px: still a tap
+      if (!draggableSq(dragState.fromSq)) return;
+      dragState.dragging = true;
+      var origin = squareEl(dragState.fromSq);
+      var img = origin && origin.querySelector('.board-img');
+      if (origin) origin.classList.add('drag-origin');
+      if (img) {
+        var size = origin.getBoundingClientRect().width;
+        var ghost = document.createElement('img');
+        ghost.src = img.src;
+        ghost.alt = '';
+        ghost.className = 'drag-ghost';
+        ghost.style.width = size + 'px';
+        ghost.style.height = size + 'px';
+        document.body.appendChild(ghost);
+        dragState.ghost = ghost;
+      }
+    }
+    e.preventDefault();
+    if (dragState.ghost) {
+      dragState.ghost.style.left = e.clientX + 'px';
+      dragState.ghost.style.top = e.clientY + 'px';
+    }
+    var under = document.elementFromPoint(e.clientX, e.clientY);
+    var btn = under && under.closest ? under.closest('.square') : null;
+    var overSq = btn ? Number(btn.dataset.sq) : null;
+    if (overSq !== dragState.overSq) {
+      var prev = dragState.overSq != null ? squareEl(dragState.overSq) : null;
+      if (prev) prev.classList.remove('drag-over');
+      dragState.overSq = overSq;
+      if (btn) btn.classList.add('drag-over');
+    }
+  }
+
+  function endDragCleanup() {
+    window.removeEventListener('pointermove', onDragMove);
+    window.removeEventListener('pointerup', onDragEnd);
+    window.removeEventListener('pointercancel', onDragCancel);
+    if (dragState.ghost) dragState.ghost.remove();
+    dragState.ghost = null;
+    var origin = dragState.fromSq != null ? squareEl(dragState.fromSq) : null;
+    if (origin) origin.classList.remove('drag-origin');
+    var over = dragState.overSq != null ? squareEl(dragState.overSq) : null;
+    if (over) over.classList.remove('drag-over');
+    dragState.active = false;
+    dragState.suppressClickUntil = Date.now() + 500;
+  }
+
+  function onDragEnd(e) {
+    if (!dragState.active) return;
+    var wasDragging = dragState.dragging;
+    var fromSq = dragState.fromSq;
+    var under = document.elementFromPoint(e.clientX, e.clientY);
+    var btn = under && under.closest ? under.closest('.square') : null;
+    var dropSq = btn ? Number(btn.dataset.sq) : null;
+    endDragCleanup();
+    dragState.dragging = false;
+    if (wasDragging) {
+      // Dropped on another square: same as tapping it with the piece
+      // selected (illegal drops just keep the piece selected).
+      if (dropSq != null && dropSq !== fromSq) onSquareTap(dropSq);
+      else refreshBoard();
+    } else if (!draggableSq(fromSq)) {
+      // Plain tap on a destination/empty/opponent square.
+      onSquareTap(fromSq);
+    }
+    // Plain tap on your own piece: already selected on press.
+  }
+
+  function onDragCancel() {
+    if (!dragState.active) return;
+    endDragCleanup();
+    dragState.dragging = false;
+    refreshBoard();
+  }
+
   function startPreview(destMoves) {
     var state = boardUI.current.state;
     // A pawn reaching the far end can become queen/rook/bishop/knight.
@@ -556,7 +686,7 @@
       }
       var hint = '';
       if (opts && opts.premoveColor && !canMoveNow()) {
-        hint = 'Low on time — you can premove: tap a piece and where it should go.';
+        hint = 'Low on time — you can premove: tap or drag a piece to where it should go.';
       }
       if (opts && opts.movable && canMoveNow()) {
         var instantNow = false;
@@ -566,7 +696,7 @@
         } else {
           hint = boardUI.selected != null
             ? 'Now tap a dotted square to see the move.'
-            : 'Tap one of your pieces to see where it can go.';
+            : 'Tap or drag one of your pieces.';
         }
       }
       slot.innerHTML = hint ? '<div class="confirm-hint">' + esc(hint) + '</div>' : '';
@@ -1831,7 +1961,7 @@
       'Your clock only runs on your turn. If your time runs out, you lose, so keep an eye on it when it turns red. ' +
       'New players: pick 10 minutes or No timer and relax.</p>' +
       '<h3>No accidental moves</h3>' +
-      '<p>Tap a piece to see its dots, tap a dotted square to preview the move, then tap the big green ' +
+      '<p>Tap a piece to see its dots, then tap a dotted square — or just drag the piece there — to preview the move, then tap the big green ' +
       '<strong>Confirm Move</strong> button. Nothing counts until you confirm. Fat fingers welcome.</p>' +
       '<div class="btn-row"><button type="button" class="big-btn btn-primary" data-action="go-home">Back to the clubhouse</button></div>' +
       '</div></div>';
