@@ -531,6 +531,40 @@
       ? boardUI.slot.querySelector('.square[data-sq="' + sq + '"]') : null;
   }
 
+  // Legal destinations for a square, mirroring drawBoard's dot logic
+  // (including premove, where the piece moves as if it were our turn).
+  function legalDestMap(sq) {
+    var opts = boardUI.current;
+    var dests = {};
+    if (!opts || !opts.state) return dests;
+    var destState = opts.state;
+    if (!canMoveNow() && opts.premoveColor) {
+      destState = Object.assign({}, opts.state,
+        { turn: opts.premoveColor, ep: null });
+    }
+    legalMoves(destState, sq).forEach(function (m) {
+      var target = opts.state.board[m.to];
+      var isCapture = m.capture || m.ep ||
+        (target && pieceColor(target) !== opts.state.turn);
+      dests[m.to] = isCapture ? 'capture' : 'move';
+    });
+    return dests;
+  }
+
+  function paintSelection(sq) {
+    var btn = squareEl(sq);
+    if (btn) btn.classList.add('selected');
+    var dests = legalDestMap(sq);
+    Object.keys(dests).forEach(function (to) {
+      var destBtn = squareEl(Number(to));
+      if (!destBtn || destBtn.querySelector('.dot, .capture-ring')) return;
+      var span = document.createElement('span');
+      span.className = dests[to] === 'capture' ? 'capture-ring' : 'dot';
+      span.setAttribute('aria-hidden', 'true');
+      destBtn.appendChild(span);
+    });
+  }
+
   function onSquarePointerDown(e, sq) {
     if (e.button != null && e.button > 0) return;
     if (boardUI.preview) return;
@@ -541,10 +575,14 @@
     dragState.startY = e.clientY;
     dragState.overSq = null;
     // Pressing your piece selects it right away, so the dots show
-    // while you drag (and a plain tap still just selects).
+    // while you drag (and a plain tap still just selects). Paint the
+    // selection by hand instead of refreshBoard(): redrawing removes
+    // the pressed square from the DOM, which cancels the pointer
+    // gesture before the drag can start (verified live 2026-12-25 —
+    // drag only worked from an already-selected piece).
     if (draggableSq(sq) && boardUI.selected !== sq) {
       boardUI.selected = sq;
-      refreshBoard();
+      paintSelection(sq);
     }
     window.addEventListener('pointermove', onDragMove, { passive: false });
     window.addEventListener('pointerup', onDragEnd);
@@ -614,15 +652,21 @@
     endDragCleanup();
     dragState.dragging = false;
     if (wasDragging) {
-      // Dropped on another square: same as tapping it with the piece
-      // selected (illegal drops just keep the piece selected).
-      if (dropSq != null && dropSq !== fromSq) onSquareTap(dropSq);
-      else refreshBoard();
+      // Dropped on a legal square: same as tapping it with the piece
+      // selected. Illegal drop: piece snaps back, stays selected.
+      if (dropSq != null && dropSq !== fromSq && legalDestMap(fromSq)[dropSq]) {
+        onSquareTap(dropSq);
+      } else {
+        refreshBoard();
+      }
     } else if (!draggableSq(fromSq)) {
       // Plain tap on a destination/empty/opponent square.
       onSquareTap(fromSq);
+    } else {
+      // Plain tap on your own piece: selected on press; redraw so the
+      // hand-painted dots become the real ones.
+      refreshBoard();
     }
-    // Plain tap on your own piece: already selected on press.
   }
 
   function onDragCancel() {
