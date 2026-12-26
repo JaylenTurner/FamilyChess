@@ -325,6 +325,7 @@
   var boardUI = {
     slot: null,          // element the board lives in
     confirmSlot: null,   // element under the board for Confirm / Cancel
+    historySlot: null,   // element under your name/time/captured (history bar)
     current: null,       // options from the latest mountBoard() call
     selected: null,      // square tapped first
     preview: null,       // { from, to, move, choices, stateAfter, san }
@@ -497,6 +498,7 @@
   function mountBoard(slot, confirmSlot, opts) {
     boardUI.slot = slot;
     boardUI.confirmSlot = confirmSlot;
+    boardUI.historySlot = opts.historySlot || null;
     boardUI.current = opts;
     syncHistory(opts);
     var gameKey = opts.gameKey || opts.contextKey;
@@ -763,9 +765,29 @@
     });
   }
 
+  var lastPreviewTapAt = 0;
+  function confirmPreview() {
+    if (!boardUI.preview) return;
+    var move = boardUI.preview.move;
+    var onConfirm = boardUI.current.onConfirm;
+    boardUI.preview = null;
+    boardUI.selected = null;
+    lastPreviewTapAt = 0;
+    if (onConfirm) onConfirm(move);
+  }
+
   function onSquarePointerDown(e, sq) {
     if (e.button != null && e.button > 0) return;
-    if (boardUI.preview || isBrowsingHistory()) return;
+    if (boardUI.preview) {
+      // Double-tap the board confirms the previewed move (Jaylen,
+      // 2026-12-25 — the Confirm button can be slow to reach).
+      // Both taps must land after the preview is showing.
+      var nowMs = Date.now();
+      if (nowMs - lastPreviewTapAt < 400) { confirmPreview(); return; }
+      lastPreviewTapAt = nowMs;
+      return;
+    }
+    if (isBrowsingHistory()) return;
     if (dragState.active) return; // second finger: first gesture owns it
     // Capture the pointer on <body>, which survives re-renders. If
     // the pressed square kept capture, the opponent's move redrawing
@@ -903,6 +925,7 @@
       if (boardUI.current.onConfirm) boardUI.current.onConfirm(chosen);
       return;
     }
+    lastPreviewTapAt = 0;
     boardUI.preview = {
       from: chosen.from,
       to: chosen.to,
@@ -921,7 +944,16 @@
     var slot = boardUI.confirmSlot;
     if (!slot) return;
     var opts = boardUI.current;
-    var histHTML = historyBarHTML();
+    // History bar lives under your name/time/captured row when the
+    // screen provides a slot for it (Jaylen, 2026-12-25); otherwise
+    // it rides at the top of the confirm slot as before.
+    var histHTML = '';
+    if (boardUI.historySlot) {
+      boardUI.historySlot.innerHTML = historyBarHTML();
+      bindHistoryBar(boardUI.historySlot);
+    } else {
+      histHTML = historyBarHTML();
+    }
 
     if (!boardUI.preview) {
       if (isBrowsingHistory()) {
@@ -987,6 +1019,7 @@
       '<div class="confirm-text">Move ' + esc(squareName(p.from)) + ' to ' + esc(squareName(p.to)) +
       (p.san ? ' <span class="muted">(' + esc(p.san) + ')</span>' : '') + '?</div>' +
       promoHTML +
+      '<div class="confirm-hint">Double-tap the board to confirm.</div>' +
       '<div class="btn-row">' +
       '<button type="button" class="big-btn btn-secondary" id="cancel-move-btn">Cancel</button>' +
       '<button type="button" class="big-btn btn-primary" id="confirm-move-btn">✓ Confirm Move</button>' +
@@ -1015,13 +1048,7 @@
     });
 
     var confirmBtn = $('#confirm-move-btn', slot);
-    if (confirmBtn) confirmBtn.addEventListener('click', function () {
-      var move = boardUI.preview.move;
-      var onConfirm = boardUI.current.onConfirm;
-      boardUI.preview = null;
-      boardUI.selected = null;
-      if (onConfirm) onConfirm(move);
-    });
+    if (confirmBtn) confirmBtn.addEventListener('click', confirmPreview);
   }
 
   function shakeBoard() {
@@ -1076,6 +1103,7 @@
       '<div id="board-slot"></div>' +
       '<div id="confirm-slot" class="confirm-slot"></div>' +
       '<div id="bar-bottom"></div>' +
+      '<div id="history-slot" class="confirm-slot"></div>' +
       '</div>' +
       '<div class="side-panel">' + sidePanelHTML + '</div>' +
       '</div>';
@@ -3126,6 +3154,7 @@
       lastMove: game.lastMove || null,
       hintSq: null,
       gameKey: 'online:' + game.id,
+      historySlot: $('#history-slot'),
       history: {
         key: 'online:' + game.id,
         sans: game.moves || [],
@@ -3217,7 +3246,8 @@
         lastMove: selected.lastMove || null,
         hintSq: null,
         gameKey: 'spectate:' + selected.id,
-        history: {
+        historySlot: $('#history-slot'),
+      history: {
           key: 'spectate:' + selected.id,
           sans: selected.moves || [],
           startFen: selected.startFen || null
@@ -3602,6 +3632,7 @@
       lastMove: local.lastMove,
       hintSq: null,
       gameKey: 'local:' + local.token,
+      historySlot: $('#history-slot'),
       history: {
         key: 'local:' + local.token,
         sans: local.moves,
