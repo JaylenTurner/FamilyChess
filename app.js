@@ -1908,6 +1908,7 @@
       '<div id="rooms-list">' + roomsListHTML() + '</div>' +
       '<div class="btn-row"><button type="button" class="big-btn btn-ghost" data-action="refresh-rooms">Refresh rooms</button></div>' +
       '</div>' +
+      dailyCardHTML() +
       '<h2 class="center">Or start a new room</h2>' +
       '<div class="mode-grid">' + modeCards + '</div>' +
       '<p class="footer-note">Every move asks you to confirm before it counts — no accidental taps. ' +
@@ -2047,10 +2048,12 @@
     var body = '';
 
     if (mode === 'puzzle') {
-      body = '<p>You get <strong>3 minutes</strong>. Each puzzle is a position where one side can force ' +
-        'checkmate in 1 or 2 moves — and that side is you.</p>' +
-        '<p>Find the winning move, tap <strong>Confirm Move</strong>, and the next puzzle appears. ' +
+      body = '<p>You get <strong>3 minutes</strong>. Each puzzle is a position where White — that is you — ' +
+        'can force checkmate in 1, 2, or 3 moves, or win material with a tactic like a fork or a pin. ' +
+        'Opening, middlegame, and endgame puzzles are all mixed in.</p>' +
+        '<p>Find the winning move, tap <strong>Confirm Move</strong> (or double-tap the board), and the next puzzle appears. ' +
         'Wrong guesses cost you time, not points. Stuck? The Hint button helps.</p>' +
+        '<p>Prefer one a day with no clock? The <strong>Daily Puzzle</strong> is on the home screen.</p>' +
         '<div class="btn-row"><button type="button" class="big-btn btn-primary" data-action="start-puzzle">Start Puzzle Rush</button></div>';
     } else {
       if (mode === 'computer') {
@@ -2250,7 +2253,10 @@
       '<p><strong>Round Robin League</strong> — everybody plays everybody once. Points add up in the standings.</p>' +
       '<p><strong>Play the Computer</strong> — practice alone, from gentle to tough.</p>' +
       '<p><strong>Pass &amp; Play</strong> — two people sharing one phone or tablet.</p>' +
-      '<p><strong>Puzzle Rush</strong> — 3 minutes to find as many checkmates as you can.</p>' +
+      '<p><strong>Daily Puzzle</strong> — one puzzle a day, the same for the whole family, no clock. ' +
+      'Solve it to build your streak.</p>' +
+      '<p><strong>Puzzle Rush</strong> — 3 minutes to solve as many puzzles as you can: checkmates ' +
+      'and win-material tactics.</p>' +
       '<h3>Timers</h3>' +
       '<p>Each player gets their own clock for the whole game — 5 minutes, 10 minutes, or no timer at all. ' +
       'Your clock only runs on your turn. If your time runs out, you lose, so keep an eye on it when it turns red. ' +
@@ -3756,10 +3762,14 @@
   }
 
   /* ----------------------------------------------------------
-     7. Puzzle Rush — 3 minutes, find checkmate as fast as you can.
-     We work out the right moves ourselves with the engine:
-     a move is correct if it mates now, or (mate in 2) if every
-     reply still lets you mate on the next move.
+     7. Puzzles — Puzzle Rush (3 minutes, as many as you can)
+     and the Daily Puzzle (one a day, same for everyone, with a
+     streak). Types: mate in 1/2/3 and win-material, across
+     opening/middlegame/endgame. Entry format: see puzzles.js.
+     Mate-in-1/2 accept any correct move, worked out with the
+     engine. Mate-in-3 and win-material follow the entry's
+     solution line (Black replies with the scripted move);
+     any immediate checkmate is always accepted too.
      ---------------------------------------------------------- */
 
   function isMatingMove(state, move) {
@@ -3771,15 +3781,27 @@
     return legalMoves(state).filter(function (m) { return isMatingMove(state, m); });
   }
 
+  // Moves that force mate within mateIn White moves. Full search for
+  // mate-in-1/2 (fast). For mate-in-3 the candidate first moves are
+  // pruned to checks and captures, which keeps it snappy; the app
+  // itself follows the solution line for mate-in-3, so this is a
+  // safety net rather than the main path.
   function correctPuzzleMoves(state, mateIn) {
-    return legalMoves(state).filter(function (move) {
+    var candidates = legalMoves(state);
+    if (mateIn >= 3) {
+      candidates = candidates.filter(function (move) {
+        return state.board[move.to] || move.ep ||
+          gameStatus(applyMove(state, move)).check;
+      });
+    }
+    return candidates.filter(function (move) {
       if (isMatingMove(state, move)) return true;
       if (mateIn < 2) return false;
       var after = applyMove(state, move);
       var replies = legalMoves(after);
       if (!replies.length) return false; // stalemate is not mate
       return replies.every(function (reply) {
-        return matingMoves(applyMove(after, reply)).length > 0;
+        return correctPuzzleMoves(applyMove(after, reply), mateIn - 1).length > 0;
       });
     });
   }
@@ -3789,6 +3811,216 @@
       String(a.promotion || '').toLowerCase() === String(b.promotion || '').toLowerCase();
   }
 
+  function puzzleType(puzzle) {
+    if (puzzle.type) return puzzle.type;
+    return puzzle.mateIn === 2 ? 'mate2' : 'mate1'; // older entries
+  }
+  function puzzleMateIn(puzzle) {
+    var type = puzzleType(puzzle);
+    return type === 'mate1' ? 1 : type === 'mate2' ? 2 : type === 'mate3' ? 3 : null;
+  }
+  function puzzleTypeLabel(puzzle) {
+    var type = puzzleType(puzzle);
+    if (type === 'win-material') return 'Win material';
+    return 'Mate in ' + puzzleMateIn(puzzle);
+  }
+  function puzzlePhaseLabel(puzzle) {
+    var phase = puzzle.phase || 'endgame';
+    return phase.charAt(0).toUpperCase() + phase.slice(1);
+  }
+  function puzzleKindLabel(puzzle) {
+    return puzzleTypeLabel(puzzle) + ' · ' + puzzlePhaseLabel(puzzle);
+  }
+  function puzzleGoalText(puzzle) {
+    if (puzzleType(puzzle) === 'win-material') {
+      return 'White to move — ' + (puzzle.goal || 'win material').toLowerCase() + '.';
+    }
+    var mateIn = puzzleMateIn(puzzle);
+    return 'White to move, checkmate in ' + mateIn + (mateIn === 1 ? ' move.' : ' moves.');
+  }
+  function puzzleUsesSolution(puzzle) {
+    var type = puzzleType(puzzle);
+    return (type === 'mate3' || type === 'win-material') &&
+      Array.isArray(puzzle.solution) && puzzle.solution.length > 0;
+  }
+  function parseSquareName(name) {
+    var file = 'abcdefgh'.indexOf(String(name || '').charAt(0));
+    var rank = parseInt(String(name || '').charAt(1), 10) - 1;
+    return (file < 0 || rank < 0 || rank > 7) ? -1 : rank * 8 + file;
+  }
+  function solutionStepMove(state, step) {
+    if (!step) return null;
+    var from = parseSquareName(step.from);
+    var to = parseSquareName(step.to);
+    var matches = legalMoves(state, from).filter(function (m) {
+      return m.to === to &&
+        String(m.promotion || '').toLowerCase() ===
+          String(step.promotion || '').toLowerCase();
+    });
+    return matches.length ? matches[0] : null;
+  }
+
+  /* ----- Daily Puzzle: one a day, streak kept on this device ----- */
+
+  var DAILY_KEY = 'fc-daily-puzzle';
+
+  function dateKeyOf(date) {
+    function pad(n) { return (n < 10 ? '0' : '') + n; }
+    return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate());
+  }
+  function todayKey() { return dateKeyOf(new Date()); }
+  function dayKeyOffset(key, days) {
+    var parts = key.split('-');
+    var date = new Date(+parts[0], +parts[1] - 1, +parts[2] + days);
+    return dateKeyOf(date);
+  }
+  function prettyDateKey(key) {
+    var parts = key.split('-');
+    var date = new Date(+parts[0], +parts[1] - 1, +parts[2]);
+    try {
+      return date.toLocaleDateString(undefined,
+        { weekday: 'long', month: 'long', day: 'numeric' });
+    } catch (e) { return key; }
+  }
+
+  // { lastSolved, streak, bestStreak, solved: { 'YYYY-MM-DD':
+  //   { attempts, hintUsed, title, type } } }
+  function loadDailyRecord() {
+    var fallback = { lastSolved: null, streak: 0, bestStreak: 0, solved: {} };
+    try {
+      var parsed = JSON.parse(store(DAILY_KEY) || 'null');
+      if (parsed && typeof parsed === 'object') {
+        fallback.lastSolved = parsed.lastSolved || null;
+        fallback.streak = parsed.streak || 0;
+        fallback.bestStreak = parsed.bestStreak || 0;
+        fallback.solved = parsed.solved || {};
+      }
+    } catch (e) { /* fresh record */ }
+    return fallback;
+  }
+  function saveDailyRecord(record) {
+    store(DAILY_KEY, JSON.stringify(record));
+  }
+  // A streak only counts if the last solve was today or yesterday;
+  // missing a day resets it (best streak is kept forever).
+  function effectiveStreak(record) {
+    var today = todayKey();
+    if (record.lastSolved === today ||
+        record.lastSolved === dayKeyOffset(today, -1)) {
+      return record.streak || 0;
+    }
+    return 0;
+  }
+
+  // Today's puzzle: the entry tagged daily = today (the morning job
+  // adds one a day). If none is tagged yet, fall back to a
+  // deterministic date-seeded pick so the Daily never breaks.
+  function dailyPuzzleFor(key) {
+    var puzzles = window.PUZZLES || [];
+    if (!puzzles.length) return null;
+    for (var i = 0; i < puzzles.length; i++) {
+      if (puzzles[i].daily === key) return puzzles[i];
+    }
+    var hash = 0;
+    for (var j = 0; j < key.length; j++) {
+      hash = ((hash * 31) + key.charCodeAt(j)) >>> 0;
+    }
+    return puzzles[hash % puzzles.length];
+  }
+
+  function recordDailySolve(puzzle, attempts, hintUsed) {
+    var record = loadDailyRecord();
+    var today = todayKey();
+    if (record.solved[today]) return record; // already counted today
+    record.streak = record.lastSolved === dayKeyOffset(today, -1)
+      ? (record.streak || 0) + 1
+      : 1;
+    record.bestStreak = Math.max(record.bestStreak || 0, record.streak);
+    record.lastSolved = today;
+    record.solved[today] = {
+      attempts: attempts, hintUsed: !!hintUsed,
+      title: puzzle.title || '', type: puzzleType(puzzle)
+    };
+    saveDailyRecord(record);
+    return record;
+  }
+
+  function dailyCardHTML() {
+    var today = todayKey();
+    var puzzle = dailyPuzzleFor(today);
+    if (!puzzle) return '';
+    var record = loadDailyRecord();
+    var done = record.solved[today];
+    var streak = effectiveStreak(record);
+    var status;
+    if (done) {
+      status = '✓ Solved today' +
+        (done.attempts > 1 ? ' in ' + done.attempts + ' tries' : ' first try') +
+        (done.hintUsed ? ' (with a hint)' : '') + '.';
+    } else if (streak > 0) {
+      status = '🔥 ' + streak + '-day streak — keep it going!';
+    } else {
+      status = 'One puzzle a day, same for the whole family. No clock.';
+    }
+    if (record.bestStreak > 1 && streak !== record.bestStreak) {
+      status += ' Best streak: ' + record.bestStreak + ' days.';
+    }
+    return '<div class="daily-card">' +
+      '<div class="daily-head"><span class="mode-icon" aria-hidden="true">☀</span>' +
+      '<span><span class="mode-name">Daily Puzzle</span>' +
+      '<span class="mode-desc">' + esc(prettyDateKey(today)) + ' · ' +
+      esc(puzzleKindLabel(puzzle)) + '</span></span>' +
+      (done ? '<span class="daily-check" aria-label="Solved">✓</span>' : '') +
+      '</div>' +
+      '<p class="daily-status">' + esc(status) + '</p>' +
+      '<div class="btn-row"><button type="button" class="big-btn btn-primary" ' +
+      'data-action="start-daily">' +
+      (done ? 'Replay today\'s puzzle (practice)' : 'Play today\'s puzzle') +
+      '</button></div></div>';
+  }
+
+  function startDaily() {
+    if (!E) { toast('The chess board did not load — please refresh the page.'); return; }
+    var puzzle = dailyPuzzleFor(todayKey());
+    if (!puzzle) {
+      toast('No puzzles loaded yet — try another way to play.');
+      return;
+    }
+    var record = loadDailyRecord();
+    S.puzzle = {
+      mode: 'daily',
+      list: [puzzle],
+      idx: 0,
+      score: 0,
+      attempted: 0,
+      deadline: null, // no clock on the Daily
+      over: false,
+      busy: false,
+      state: null,
+      current: null,
+      playerColor: 'w',
+      movesRemaining: 1,
+      solutionStep: 0,
+      attempts: 0,
+      hintUsed: false,
+      practice: !!record.solved[todayKey()],
+      message: '',
+      messageKind: '',
+      hintText: '',
+      hintSq: null,
+      correctCache: null,
+      token: (S.puzzle ? S.puzzle.token + 1 : 1)
+    };
+    S.screen = 'puzzle';
+    S.orientationOverride = null;
+    clearBoardTaps();
+    boardUI.contextKey = null;
+    loadPuzzle();
+    renderPuzzle();
+  }
+
+  /* ----- Puzzle Rush ----- */
+
   function startPuzzle() {
     if (!E) { toast('The chess board did not load — please refresh the page.'); return; }
     var puzzles = window.PUZZLES;
@@ -3797,6 +4029,7 @@
       return;
     }
     S.puzzle = {
+      mode: 'rush',
       list: shuffle(puzzles),
       idx: 0,
       score: 0,
@@ -3808,6 +4041,10 @@
       current: null,
       playerColor: 'w',
       movesRemaining: 1,
+      solutionStep: 0,
+      attempts: 0,
+      hintUsed: false,
+      practice: false,
       message: '',
       messageKind: '',
       hintText: '',
@@ -3838,13 +4075,15 @@
         pz.current = puzzle;
         pz.state = state;
         pz.playerColor = state.turn;
-        pz.movesRemaining = puzzle.mateIn === 2 ? 2 : 1;
+        pz.solutionStep = 0;
+        pz.movesRemaining = puzzleUsesSolution(puzzle)
+          ? Math.ceil(puzzle.solution.length / 2)
+          : (puzzleMateIn(puzzle) || 1);
         pz.hintText = '';
         pz.hintSq = null;
         pz.correctCache = null;
         pz.busy = false;
-        pz.message = (puzzle.title ? puzzle.title + ' — ' : '') +
-          colorWord(pz.playerColor) + ' to move, checkmate in ' + pz.movesRemaining + '.';
+        pz.message = puzzleGoalText(puzzle);
         pz.messageKind = '';
         return;
       }
@@ -3858,7 +4097,7 @@
     var key = pz.idx + ':' + pz.movesRemaining + ':' +
       (E.toFEN ? safeToFEN(pz.state) : pz.score);
     if (pz.correctCache && pz.correctCache.key === key) return pz.correctCache.moves;
-    var moves = correctPuzzleMoves(pz.state, pz.movesRemaining);
+    var moves = correctPuzzleMoves(pz.state, Math.min(pz.movesRemaining, 2));
     pz.correctCache = { key: key, moves: moves };
     return moves;
   }
@@ -3878,11 +4117,21 @@
   function onPuzzleConfirm(move) {
     var pz = S.puzzle;
     if (!pz || pz.over || pz.busy) return;
-    if (Date.now() >= pz.deadline) { endPuzzle(); return; }
+    if (pz.mode === 'rush' && Date.now() >= pz.deadline) { endPuzzle(); return; }
 
-    var correct = puzzleCorrectMoves().some(function (m) { return sameMove(m, move); });
+    var usesSolution = puzzleUsesSolution(pz.current);
+    var correct;
+    if (usesSolution) {
+      var expected = solutionStepMove(pz.state, pz.current.solution[pz.solutionStep]);
+      correct = (expected && sameMove(expected, move)) || isMatingMove(pz.state, move);
+    } else {
+      correct = puzzleCorrectMoves().some(function (m) { return sameMove(m, move); });
+    }
     if (!correct) {
-      pz.message = 'Not quite — try again. The clock is still ticking!';
+      pz.attempts++;
+      pz.message = pz.mode === 'daily'
+        ? 'Not quite — try again.'
+        : 'Not quite — try again. The clock is still ticking!';
       pz.messageKind = 'bad';
       renderPuzzle();
       shakeBoard();
@@ -3890,42 +4139,57 @@
     }
 
     var token = pz.token;
-    if (isMatingMove(pz.state, move)) {
+    var isMate = isMatingMove(pz.state, move);
+    var solutionDone = usesSolution &&
+      pz.solutionStep >= pz.current.solution.length - 1;
+    if (isMate || solutionDone) {
       pz.state = applyMove(pz.state, move);
-      pz.score++;
-      pz.attempted++;
       pz.busy = true;
       pz.hintSq = null;
-      pz.message = 'Checkmate! Nicely done.';
+      pz.message = isMate ? 'Checkmate! Nicely done.' : 'You got it! Nicely done.';
       pz.messageKind = 'good';
       renderPuzzle();
       setTimeout(function () {
         if (!S.puzzle || S.puzzle.token !== token || S.puzzle.over) return;
+        if (S.puzzle.mode === 'daily') { finishDaily(); return; }
+        S.puzzle.score++;
+        S.puzzle.attempted++;
         if (Date.now() >= S.puzzle.deadline) { endPuzzle(); return; }
         nextPuzzle();
-      }, 950);
+      }, 1100);
       return;
     }
 
-    // Correct first move of a mate-in-2: play it, then the opponent
-    // replies with the move that makes the mate hardest to find.
+    // Correct, but not finished: play it, then Black replies — the
+    // scripted solution move, or the reply that makes mate hardest.
     pz.state = applyMove(pz.state, move);
     pz.busy = true;
     pz.hintSq = null;
     pz.hintText = '';
-    pz.message = 'Good move! Now finish it — checkmate in 1.';
+    pz.movesRemaining = Math.max(1, pz.movesRemaining - 1);
+    pz.message = puzzleType(pz.current) === 'win-material'
+      ? 'Good move! Keep going — ' + (pz.current.goal || 'win material').toLowerCase() + '.'
+      : 'Good move! Now finish it — checkmate in ' + pz.movesRemaining +
+        (pz.movesRemaining === 1 ? ' move.' : ' moves.');
     pz.messageKind = 'good';
     renderPuzzle();
     setTimeout(function () {
       if (!S.puzzle || S.puzzle.token !== token || S.puzzle.over) return;
-      var replies = legalMoves(S.puzzle.state);
-      var bestReply = null, fewestMates = Infinity;
-      shuffle(replies).forEach(function (reply) {
-        var mates = matingMoves(applyMove(S.puzzle.state, reply)).length;
-        if (mates < fewestMates) { fewestMates = mates; bestReply = reply; }
-      });
-      if (bestReply) S.puzzle.state = applyMove(S.puzzle.state, bestReply);
-      S.puzzle.movesRemaining = 1;
+      var reply = null;
+      if (usesSolution) {
+        reply = solutionStepMove(S.puzzle.state,
+          S.puzzle.current.solution[S.puzzle.solutionStep + 1]);
+        S.puzzle.solutionStep += 2;
+      }
+      if (!reply) {
+        var replies = legalMoves(S.puzzle.state);
+        var fewestMates = Infinity;
+        shuffle(replies).forEach(function (candidate) {
+          var mates = matingMoves(applyMove(S.puzzle.state, candidate)).length;
+          if (mates < fewestMates) { fewestMates = mates; reply = candidate; }
+        });
+      }
+      if (reply) S.puzzle.state = applyMove(S.puzzle.state, reply);
       S.puzzle.correctCache = null;
       S.puzzle.busy = false;
       clearBoardTaps();
@@ -3936,11 +4200,54 @@
   function puzzleHint() {
     var pz = S.puzzle;
     if (!pz || pz.over || pz.busy) return;
-    var correct = puzzleCorrectMoves();
-    if (correct.length) pz.hintSq = correct[0].from;
+    pz.hintUsed = true;
+    if (puzzleUsesSolution(pz.current)) {
+      var step = pz.current.solution[pz.solutionStep];
+      if (step) pz.hintSq = parseSquareName(step.from);
+    } else {
+      var correct = puzzleCorrectMoves();
+      if (correct.length) pz.hintSq = correct[0].from;
+    }
     pz.hintText = (pz.current && pz.current.hint) ||
       'Look at the highlighted piece — it starts the winning move.';
     renderPuzzle();
+  }
+
+  function finishDaily() {
+    var pz = S.puzzle;
+    if (!pz || pz.mode !== 'daily') return;
+    pz.over = true;
+    pz.busy = false;
+    clearBoardTaps();
+    var record = pz.practice
+      ? loadDailyRecord()
+      : recordDailySolve(pz.current, pz.attempts + 1, pz.hintUsed);
+    var streak = effectiveStreak(record);
+    S.screen = 'puzzle-done';
+    appEl.innerHTML = topBarHTML() +
+      '<div class="result-banner" role="status">' +
+      '<div class="result-big">☀ Daily Puzzle solved!</div>' +
+      '<div class="result-sub">' + esc(pz.current.title || '') + ' · ' +
+      esc(puzzleKindLabel(pz.current)) + '</div>' +
+      '<p class="daily-done-line">' +
+      (streak > 1
+        ? '🔥 ' + streak + '-day streak! Come back tomorrow to keep it alive.'
+        : 'Come back tomorrow for a new one — that is how a streak starts.') +
+      '</p>' +
+      '<p class="daily-done-line">' +
+      (pz.practice
+        ? 'Practice replay — today\'s result was already counted.'
+        : 'Solved in ' + (pz.attempts + 1) +
+          (pz.attempts === 0 ? ' try' : ' tries') +
+          (pz.hintUsed ? ', with a hint.' : ', no hint needed.')) +
+      (record.bestStreak > 1 ? ' Best streak: ' + record.bestStreak + ' days.' : '') +
+      '</p>' +
+      '<div class="btn-row" style="justify-content:center">' +
+      '<button type="button" class="big-btn btn-primary" data-action="go-home">Back to Home</button>' +
+      '<button type="button" class="big-btn btn-secondary" data-action="start-puzzle">Puzzle Rush</button>' +
+      '<button type="button" class="big-btn btn-ghost" data-action="start-daily">Replay (practice)</button>' +
+      '</div></div>';
+    window.scrollTo(0, 0);
   }
 
   function endPuzzle() {
@@ -3967,7 +4274,7 @@
 
   function updatePuzzleClock() {
     var pz = S.puzzle;
-    if (!pz || S.screen !== 'puzzle') return;
+    if (!pz || S.screen !== 'puzzle' || pz.mode !== 'rush') return;
     var remaining = pz.deadline - Date.now();
     var el = document.getElementById('puzzle-clock');
     if (el) paintClock(el, Math.max(0, remaining), true);
@@ -3979,25 +4286,40 @@
     if (!pz) { renderHome(); return; }
     S.screen = 'puzzle';
     var orientation = S.orientationOverride || pz.playerColor;
+    var isDaily = pz.mode === 'daily';
+    var record = isDaily ? loadDailyRecord() : null;
+    var streak = isDaily ? effectiveStreak(record) : 0;
 
     var sidePanel =
-      '<div class="panel-card"><h3>' + esc((pz.current && pz.current.title) || 'Find checkmate') + '</h3>' +
+      '<div class="panel-card"><h3>' +
+      esc(isDaily ? 'Daily Puzzle' : ((pz.current && pz.current.title) || 'Find the move')) +
+      '</h3>' +
+      '<p><strong>' + esc(puzzleKindLabel(pz.current)) + '</strong></p>' +
       '<p>You are <strong>' + colorWord(pz.playerColor) + '</strong>. ' +
-      'Checkmate in ' + pz.movesRemaining + (pz.movesRemaining === 1 ? ' move' : ' moves') + '.</p>' +
+      esc(puzzleGoalText(pz.current)) + '</p>' +
+      (isDaily && pz.practice
+        ? '<p class="muted">Practice replay — today\'s result is already counted.</p>' : '') +
       (pz.hintText ? '<p><strong>Hint:</strong> ' + esc(pz.hintText) + '</p>' : '') +
       '<div class="btn-row">' +
       '<button type="button" class="big-btn btn-secondary" data-action="puzzle-hint">Hint</button>' +
-      '<button type="button" class="big-btn btn-secondary" data-action="puzzle-skip">Skip puzzle</button>' +
+      (isDaily ? '' :
+        '<button type="button" class="big-btn btn-secondary" data-action="puzzle-skip">Skip puzzle</button>') +
       '</div>' +
       settingsRowHTML() +
-      '<div class="btn-row"><button type="button" class="big-btn btn-ghost" data-action="go-home">Quit Puzzle Rush</button></div>' +
+      '<div class="btn-row"><button type="button" class="big-btn btn-ghost" data-action="go-home">' +
+      (isDaily ? 'Back to Home' : 'Quit Puzzle Rush') + '</button></div>' +
       '</div>';
 
     appEl.innerHTML = topBarHTML() +
       '<div class="game-layout"><div class="board-col">' +
       '<div class="puzzle-head">' +
-      '<div class="score-big">Solved: ' + pz.score + '</div>' +
-      '<div class="clock running" id="puzzle-clock" aria-label="Time left">3:00</div>' +
+      (isDaily
+        ? '<div class="score-big">☀ ' + esc(prettyDateKey(todayKey())) + '</div>' +
+          '<div class="daily-streak-chip">' +
+          (streak > 0 ? '🔥 ' + streak + '-day streak' : 'No clock — take your time') +
+          '</div>'
+        : '<div class="score-big">Solved: ' + pz.score + '</div>' +
+          '<div class="clock running" id="puzzle-clock" aria-label="Time left">3:00</div>') +
       '</div>' +
       '<div class="puzzle-message ' + pz.messageKind + '" role="status">' + esc(pz.message) + '</div>' +
       '<div id="board-slot"></div>' +
@@ -4010,7 +4332,7 @@
       movable: pz.busy || pz.over ? null : pz.playerColor,
       lastMove: null,
       hintSq: pz.hintSq,
-      contextKey: 'puzzle:' + pz.token + ':' + pz.idx + ':' + safeToFEN(pz.state),
+      contextKey: 'puzzle:' + pz.token + ':' + pz.idx + ':' + pz.solutionStep + ':' + safeToFEN(pz.state),
       onConfirm: onPuzzleConfirm
     });
     bindSettingsRow(function () {
@@ -4042,6 +4364,12 @@
     if (S.screen === 'local' && S.local && !S.local.over && S.local.moves.length) {
       confirmDialog('Leave this game?', 'The game on this device will be lost.',
         'Yes, leave', function () { S.local = null; renderHome(); });
+      return;
+    }
+    if (S.screen === 'puzzle' && S.puzzle && !S.puzzle.over && S.puzzle.mode === 'daily') {
+      S.puzzle.token++;
+      S.puzzle.over = true;
+      renderHome();
       return;
     }
     if (S.screen === 'puzzle' && S.puzzle && !S.puzzle.over) {
@@ -4212,6 +4540,11 @@
 
       case 'start-puzzle':
         startPuzzle();
+        break;
+
+      case 'start-daily':
+        readNameInput();
+        startDaily();
         break;
 
       case 'share-room':
@@ -4409,7 +4742,7 @@
         break;
 
       case 'puzzle-skip':
-        if (S.puzzle && !S.puzzle.over && !S.puzzle.busy) {
+        if (S.puzzle && S.puzzle.mode === 'rush' && !S.puzzle.over && !S.puzzle.busy) {
           S.puzzle.attempted++;
           nextPuzzle();
         }

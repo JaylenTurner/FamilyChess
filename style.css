@@ -1129,3 +1129,31 @@ table.standings tr.me td { background: var(--green-soft); font-weight: 800; }
 button, a, input, select, textarea, label, .hist-btn, .big-btn {
   touch-action: manipulation;
 }
+
+/* ---------- Daily Puzzle ---------- */
+.daily-card {
+  max-width: 680px;
+  margin: 16px auto;
+  background: #fff8e1;
+  border: 2px solid var(--gold, #c98a2d);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 18px;
+}
+.daily-head { display: flex; align-items: flex-start; gap: 14px; }
+.daily-head .mode-icon { color: #c98a2d; }
+.daily-check {
+  margin-left: auto;
+  font-size: 2rem;
+  font-weight: 900;
+  color: var(--green);
+  line-height: 1.1;
+}
+.daily-status { font-size: 1.1rem; margin: 10px 0 4px; }
+.daily-streak-chip {
+  font-size: 1.1rem;
+  font-weight: 800;
+  color: #b3261e;
+  text-align: right;
+}
+.daily-done-line { font-size: 1.15rem; margin: 8px 0; }

@@ -315,59 +315,22 @@ test('960 castle applied correctly (king/rook swap + queenside)', () => {
 });
 
 // -------------------------------------------------------------- puzzles --
-function isLegalPuzzlePosition(state) {
-  let whiteKings = 0, blackKings = 0;
-  for (let s = 0; s < 64; s++) {
-    const p = state.board[s];
-    if (p === 'K') whiteKings++;
-    if (p === 'k') blackKings++;
-    if ((p === 'P' || p === 'p') && (s < 8 || s >= 56)) return false;
-  }
-  if (whiteKings !== 1 || blackKings !== 1) return false;
-  // Side NOT to move must not be in check.
-  const notToMove = state.turn === 'w' ? 'b' : 'w';
-  return !Chess.isInCheck(state, notToMove);
-}
-function matingMoves(state) {
-  return Chess.legalMoves(state).filter(m =>
-    Chess.gameStatus(Chess.applyMove(state, m)).checkmate);
-}
+// Full verification lives in tests/verify-puzzles.js (the morning puzzle
+// job runs it standalone after adding puzzles).
+const { verifyPuzzles } = require('./verify-puzzles.js');
 
-test('puzzles: at least 12, legal positions, mate claims verified', () => {
-  assert(Array.isArray(PUZZLES) && PUZZLES.length >= 12,
-    'need >=12 puzzles, got ' + PUZZLES.length);
-  for (const puzzle of PUZZLES) {
-    assert(puzzle.fen && puzzle.title && puzzle.hint, 'puzzle missing fields');
-    assert(puzzle.mateIn === 1 || puzzle.mateIn === 2, 'bad mateIn');
-    const state = Chess.parseFEN(puzzle.fen);
-    assert(isLegalPuzzlePosition(state),
-      puzzle.title + ': illegal position ' + puzzle.fen);
-    assert(!Chess.gameStatus(state).over, puzzle.title + ': already over');
-
-    const matesNow = matingMoves(state);
-    if (puzzle.mateIn === 1) {
-      assert(matesNow.length >= 1, puzzle.title + ': no mate in 1');
-      console.log('   mate-in-1 "' + puzzle.title + '": ' +
-        matesNow.map(m => Chess.moveToSAN(state, m)).join(', '));
-    } else {
-      assertEqual(matesNow.length, 0,
-        puzzle.title + ': is actually mate in 1, mislabeled');
-      // Exists a first move after which EVERY legal reply allows a mate.
-      let solution = null;
-      for (const first of Chess.legalMoves(state)) {
-        const afterFirst = Chess.applyMove(state, first);
-        const replies = Chess.legalMoves(afterFirst);
-        if (replies.length === 0) continue; // stalemate/mate handled above
-        const allMate = replies.every(reply =>
-          matingMoves(Chess.applyMove(afterFirst, reply)).length >= 1);
-        if (allMate) { solution = { first, replies: replies.length }; break; }
-      }
-      assert(solution, puzzle.title + ': no forced mate in 2');
-      console.log('   mate-in-2 "' + puzzle.title + '": 1. ' +
-        Chess.moveToSAN(state, solution.first) +
-        ' (all ' + solution.replies + ' replies allow mate)');
-    }
+test('puzzles: 30+, all types/phases, every claim machine-verified', () => {
+  const { errors, counts } = verifyPuzzles(PUZZLES);
+  assertEqual(errors, [], 'puzzle verification errors');
+  assert(counts.total >= 30, 'need >=30 puzzles, got ' + counts.total);
+  for (const type of ['mate1', 'mate2', 'mate3', 'win-material']) {
+    assert(counts.byType[type] >= 3, 'need >=3 ' + type + ' puzzles');
   }
+  for (const phase of ['opening', 'middlegame', 'endgame']) {
+    assert(counts.byPhase[phase] >= 1, 'need a ' + phase + ' puzzle');
+  }
+  console.log('   puzzles: ' + counts.total + ' ' +
+    JSON.stringify(counts.byType) + ' ' + JSON.stringify(counts.byPhase));
 });
 
 // ---------------------------------------------------------------- misc --
