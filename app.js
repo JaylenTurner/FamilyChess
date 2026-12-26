@@ -3962,9 +3962,11 @@
     var record = loadDailyRecord();
     var today = todayKey();
     if (record.solved[today]) return record; // already counted today
-    record.streak = record.lastSolved === dayKeyOffset(today, -1)
-      ? (record.streak || 0) + 1
-      : 1;
+    record.streak = record.lastSolved === today
+      ? Math.max(1, record.streak || 1) // reopened day: keep streak
+      : record.lastSolved === dayKeyOffset(today, -1)
+        ? (record.streak || 0) + 1
+        : 1;
     record.bestStreak = Math.max(record.bestStreak || 0, record.streak);
     record.lastSolved = today;
     record.solved[today] = {
@@ -5107,6 +5109,29 @@
     updateLocalClocks();
     updatePuzzleClock();
   }, 250);
+
+  // One-time reopen (Jaylen, 2026-12-26): he solved today's Daily
+  // before the leaderboard existed, so no time was recorded. This
+  // link clears today's local result so he can run it timed. Date-
+  // locked to 2026-12-26; inert on any other day.
+  try {
+    var resetDay = new URLSearchParams(window.location.search)
+      .get('reset-daily');
+    if (resetDay === '2026-12-26' && todayKey() === resetDay) {
+      var rec = loadDailyRecord();
+      delete rec.solved[resetDay];
+      delete rec.startedAt[resetDay];
+      delete rec.progress[resetDay];
+      if (rec.pendingResult && rec.pendingResult.date === resetDay) {
+        rec.pendingResult = null;
+      }
+      saveDailyRecord(rec);
+      history.replaceState(null, '', window.location.pathname);
+      setTimeout(function () {
+        toast('Today\'s Daily Puzzle is reopened — your timed try is ready.');
+      }, 300);
+    }
+  } catch (e) { /* no reset */ }
 
   renderHome();
 })();
