@@ -3888,11 +3888,12 @@
   // { lastSolved, streak, bestStreak,
   //   solved: { 'YYYY-MM-DD': { attempts, hintUsed, title, type, timeMs } },
   //   startedAt: { 'YYYY-MM-DD': epochMs },   // first-try timer start
+  //   progress: { 'YYYY-MM-DD': { attempts, hintUsed, penaltyMs } },
   //   pendingResult: { date, timeMs, attempts, hintUsed } | null }
   function loadDailyRecord() {
     var fallback = {
       lastSolved: null, streak: 0, bestStreak: 0,
-      solved: {}, startedAt: {}, pendingResult: null
+      solved: {}, startedAt: {}, progress: {}, pendingResult: null
     };
     try {
       var parsed = JSON.parse(store(DAILY_KEY) || 'null');
@@ -3902,6 +3903,7 @@
         fallback.bestStreak = parsed.bestStreak || 0;
         fallback.solved = parsed.solved || {};
         fallback.startedAt = parsed.startedAt || {};
+        fallback.progress = parsed.progress || {};
         fallback.pendingResult = parsed.pendingResult || null;
       }
     } catch (e) { /* fresh record */ }
@@ -3909,6 +3911,25 @@
   }
   function saveDailyRecord(record) {
     store(DAILY_KEY, JSON.stringify(record));
+  }
+  // Penalties (Jaylen, 2026-12-26): hint +30s, wrong move +10s,
+  // added to the recorded time. Saved with progress so leaving and
+  // reopening never sheds them (or the tries/hint that caused them).
+  var DAILY_HINT_PENALTY_MS = 30000;
+  var DAILY_WRONG_PENALTY_MS = 10000;
+  function saveDailyProgress(pz) {
+    if (!pz || pz.mode !== 'daily' || pz.practice) return;
+    var record = loadDailyRecord();
+    record.progress[pz.dailyDate || todayKey()] = {
+      attempts: pz.attempts, hintUsed: !!pz.hintUsed,
+      penaltyMs: pz.penaltyMs || 0
+    };
+    saveDailyRecord(record);
+  }
+  function dailyElapsedMs(pz, atMs) {
+    if (!pz || !pz.startedAt) return null;
+    return Math.max(1000, (atMs || Date.now()) - pz.startedAt +
+      (pz.penaltyMs || 0));
   }
   // A streak only counts if the last solve was today or yesterday;
   // missing a day resets it (best streak is kept forever).
@@ -4037,6 +4058,7 @@
       record.startedAt[today] = Date.now();
       saveDailyRecord(record);
     }
+    var progress = record.progress[today] || {};
     S.puzzle = {
       mode: 'daily',
       dailyDate: today,
@@ -4054,8 +4076,9 @@
       playerColor: 'w',
       movesRemaining: 1,
       solutionStep: 0,
-      attempts: 0,
-      hintUsed: false,
+      attempts: progress.attempts || 0,
+      hintUsed: !!progress.hintUsed,
+      penaltyMs: progress.penaltyMs || 0,
       practice: practice,
       message: '',
       messageKind: '',
@@ -4185,8 +4208,13 @@
     }
     if (!correct) {
       pz.attempts++;
+      if (pz.mode === 'daily' && !pz.practice) {
+        pz.penaltyMs = (pz.penaltyMs || 0) + DAILY_WRONG_PENALTY_MS;
+        saveDailyProgress(pz);
+      }
       pz.message = pz.mode === 'daily'
-        ? 'Not quite — try again.'
+        ? (pz.practice ? 'Not quite — try again.'
+          : 'Not quite — try again. (+0:10 penalty)')
         : 'Not quite — try again. The clock is still ticking!';
       pz.messageKind = 'bad';
       renderPuzzle();
@@ -4203,7 +4231,7 @@
       // the celebration pause.
       if (pz.mode === 'daily' && !pz.practice && pz.startedAt
           && pz.finishedElapsedMs == null) {
-        pz.finishedElapsedMs = Math.max(1000, Date.now() - pz.startedAt);
+        pz.finishedElapsedMs = dailyElapsedMs(pz);
       }
       pz.state = applyMove(pz.state, move);
       pz.busy = true;
@@ -4262,7 +4290,13 @@
   function puzzleHint() {
     var pz = S.puzzle;
     if (!pz || pz.over || pz.busy) return;
+    if (pz.mode === 'daily' && !pz.practice && !pz.hintUsed) {
+      pz.penaltyMs = (pz.penaltyMs || 0) + DAILY_HINT_PENALTY_MS;
+      pz.message = 'Hint used — +0:30 penalty.';
+      pz.messageKind = 'bad';
+    }
     pz.hintUsed = true;
+    saveDailyProgress(pz);
     if (puzzleUsesSolution(pz.current)) {
       var step = pz.current.solution[pz.solutionStep];
       if (step) pz.hintSq = parseSquareName(step.from);
@@ -4411,7 +4445,7 @@
     var today = pz.dailyDate || todayKey();
     var elapsedMs = pz.practice ? null
       : (pz.finishedElapsedMs != null ? pz.finishedElapsedMs
-        : pz.startedAt ? Math.max(1000, Date.now() - pz.startedAt) : null);
+        : dailyElapsedMs(pz));
     var record = pz.practice
       ? loadDailyRecord()
       : recordDailySolve(pz.current, pz.attempts + 1, pz.hintUsed, elapsedMs);
@@ -4427,7 +4461,11 @@
         ? '<p class="daily-done-line">Practice replay — today\'s ' +
           'first-try result was already counted.</p>'
         : '<p class="daily-your-time">⏱ Your time: <strong>' +
-          formatElapsed(elapsedMs) + '</strong></p>' +
+          formatElapsed(elapsedMs) + '</strong>' +
+          (pz.penaltyMs
+            ? ' <span class="muted">(includes +' +
+              formatElapsed(pz.penaltyMs) + ' penalties)</span>' : '') +
+          '</p>' +
           '<p class="daily-done-line" id="daily-rank-line">' +
           (needsName ? 'Your time is saved on this device.'
             : 'Sending your time to the leaderboard…') + '</p>') +
@@ -4521,7 +4559,7 @@
     if (S.screen === 'puzzle' && pz && pz.mode === 'daily'
         && !pz.practice && pz.startedAt && !pz.over) {
       var timerEl = document.getElementById('daily-timer');
-      if (timerEl) timerEl.textContent = '⏱ ' + formatElapsed(Date.now() - pz.startedAt);
+      if (timerEl) timerEl.textContent = '⏱ ' + formatElapsed(dailyElapsedMs(pz));
     }
     if (S.screen === 'home') {
       var cardEl = document.getElementById('daily-card-elapsed');
@@ -4529,7 +4567,9 @@
         var rec = loadDailyRecord();
         var started = rec.startedAt[todayKey()];
         if (started && !rec.solved[todayKey()]) {
-          cardEl.textContent = formatElapsed(Date.now() - started);
+          var prog = rec.progress[todayKey()] || {};
+          cardEl.textContent = formatElapsed(Date.now() - started +
+            (prog.penaltyMs || 0));
         }
       }
     }
@@ -4559,11 +4599,12 @@
       (isDaily && pz.practice
         ? '<p class="muted">Practice replay — today\'s first-try result is already counted. No timer pressure.</p>'
         : isDaily
-          ? '<p class="muted">⏱ First try counts — your timer is running. Fastest solve wins the day!</p>'
+          ? '<p class="muted">⏱ First try counts — your timer is running. Fastest solve wins the day! Wrong move +0:10, hint +0:30.</p>'
           : '') +
       (pz.hintText ? '<p><strong>Hint:</strong> ' + esc(pz.hintText) + '</p>' : '') +
       '<div class="btn-row">' +
-      '<button type="button" class="big-btn btn-secondary" data-action="puzzle-hint">Hint</button>' +
+      '<button type="button" class="big-btn btn-secondary" data-action="puzzle-hint">' +
+      (isDaily && !pz.practice && !pz.hintUsed ? 'Hint (+0:30)' : 'Hint') + '</button>' +
       (isDaily ? '' :
         '<button type="button" class="big-btn btn-secondary" data-action="puzzle-skip">Skip puzzle</button>') +
       '</div>' +
@@ -4580,7 +4621,7 @@
           (pz.practice
             ? '<div class="daily-streak-chip">Practice — no timer</div>'
             : '<div class="daily-timer" id="daily-timer" aria-label="Your time so far">⏱ ' +
-              formatElapsed(pz.startedAt ? Date.now() - pz.startedAt : 0) + '</div>') +
+              formatElapsed(pz.startedAt ? dailyElapsedMs(pz) : 0) + '</div>') +
           (streak > 0
             ? '<div class="daily-streak-chip">🔥 ' + streak + '-day streak</div>' : '')
         : '<div class="score-big">Solved: ' + pz.score + '</div>' +
