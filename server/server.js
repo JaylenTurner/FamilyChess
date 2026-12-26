@@ -157,7 +157,20 @@ function validateDailyResult(body, todayKey) {
 // Rank one day's rows fastest-first. Device ids are used only to flag
 // the caller's row (`you`) and are never included in the output.
 function rankDailyBoard(rows, deviceId) {
-  return [...(rows || [])]
+  // One row per NAME: same person on two browsers merges, fastest
+  // time that day counts (Jaylen, 2026-12-26 — two ACs).
+  const byName = new Map();
+  for (const r of rows || []) {
+    const key = String(r.name || '').trim().toLowerCase();
+    const prev = byName.get(key);
+    if (!prev || Number(r.time_ms) < Number(prev.time_ms)) {
+      byName.set(key, { ...r, _you: !!(prev && prev._you)
+        || (!!deviceId && r.device_id === deviceId) });
+    } else if (deviceId && r.device_id === deviceId) {
+      prev._you = true;
+    }
+  }
+  return [...byName.values()]
     .sort((a, b) => (Number(a.time_ms) - Number(b.time_ms))
       || (new Date(a.solved_at) - new Date(b.solved_at)))
     .map((r, i) => ({
@@ -166,7 +179,7 @@ function rankDailyBoard(rows, deviceId) {
       timeMs: Number(r.time_ms),
       attempts: Number(r.attempts),
       hintUsed: !!r.hint_used,
-      you: !!deviceId && r.device_id === deviceId,
+      you: !!r._you,
     }));
 }
 
@@ -180,7 +193,7 @@ function shapeDailyTotals(rows, deviceId) {
       thirds: Number(r.thirds) || 0,
       solves: Number(r.solves) || 0,
       bestTimeMs: r.best_time_ms == null ? null : Number(r.best_time_ms),
-      you: !!deviceId && r.device_id === deviceId,
+      you: !!r.is_you || (!!deviceId && r.device_id === deviceId),
       _deviceId: r.device_id,
     }))
     .sort((a, b) => (b.firsts - a.firsts) || (b.seconds - a.seconds)
@@ -1332,7 +1345,7 @@ const httpServer = http.createServer(async (req, res) => {
       }
       const deviceId = sanitizeDeviceId(url.searchParams.get('device') || '');
       if (!db.enabled()) return sendJson(res, 200, { ok: false, central: false });
-      const data = await db.dailyLeaderboard(date);
+      const data = await db.dailyLeaderboard(date, deviceId);
       if (!data) return sendJson(res, 200, { ok: false, central: false });
       return sendJson(res, 200, dailyBoardPayload(date, data, deviceId));
     }

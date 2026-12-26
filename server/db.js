@@ -307,35 +307,53 @@ async function dailyBoardRows(date) {
     ORDER BY time_ms ASC, solved_at ASC`;
 }
 
-async function dailyTotalsRows() {
+async function dailyTotalsRows(deviceId) {
+  // Grouped by NAME (Jaylen, 2026-12-26): family members re-enter
+  // their name on a new browser/device and must not split into two
+  // leaderboard rows. Best time per name per day counts for places.
   return sql`
-    WITH ranked AS (
-      SELECT device_id, time_ms,
+    WITH best AS (
+      SELECT DISTINCT ON (puzzle_date, lower(trim(name)))
+        puzzle_date, lower(trim(name)) AS name_key, name, device_id,
+        time_ms, solved_at
+      FROM daily_results
+      ORDER BY puzzle_date, lower(trim(name)), time_ms ASC, solved_at ASC
+    ),
+    ranked AS (
+      SELECT name_key, time_ms,
         ROW_NUMBER() OVER (
           PARTITION BY puzzle_date
           ORDER BY time_ms ASC, solved_at ASC
         ) AS place
-      FROM daily_results
+      FROM best
     ),
     agg AS (
-      SELECT device_id,
+      SELECT name_key,
         COUNT(*) FILTER (WHERE place = 1) AS firsts,
         COUNT(*) FILTER (WHERE place = 2) AS seconds,
         COUNT(*) FILTER (WHERE place = 3) AS thirds,
         COUNT(*) AS solves,
         MIN(time_ms) AS best_time_ms
       FROM ranked
-      GROUP BY device_id
+      GROUP BY name_key
     ),
     latest AS (
-      SELECT DISTINCT ON (device_id) device_id, name
+      SELECT DISTINCT ON (lower(trim(name)))
+        lower(trim(name)) AS name_key, name
       FROM daily_results
-      ORDER BY device_id, solved_at DESC
+      ORDER BY lower(trim(name)), solved_at DESC
+    ),
+    mine AS (
+      SELECT DISTINCT lower(trim(name)) AS name_key
+      FROM daily_results
+      WHERE device_id = ${deviceId || ''}
     )
-    SELECT agg.device_id, latest.name, agg.firsts, agg.seconds,
-           agg.thirds, agg.solves, agg.best_time_ms
+    SELECT agg.name_key AS device_id, latest.name, agg.firsts,
+           agg.seconds, agg.thirds, agg.solves, agg.best_time_ms,
+           (mine.name_key IS NOT NULL) AS is_you
     FROM agg
-    JOIN latest ON latest.device_id = agg.device_id
+    JOIN latest ON latest.name_key = agg.name_key
+    LEFT JOIN mine ON mine.name_key = agg.name_key
     ORDER BY agg.firsts DESC, agg.seconds DESC, agg.thirds DESC,
              agg.solves DESC, agg.best_time_ms ASC`;
 }
@@ -355,15 +373,15 @@ async function recordDailyResult(rec) {
     ON CONFLICT (puzzle_date, device_id) DO NOTHING
     RETURNING device_id`;
   const boardRows = await dailyBoardRows(rec.date);
-  const totalsRows = await dailyTotalsRows();
+  const totalsRows = await dailyTotalsRows(rec.deviceId);
   return { recorded: inserted.length > 0, boardRows, totalsRows };
 }
 
-async function dailyLeaderboard(date) {
+async function dailyLeaderboard(date, deviceId) {
   if (!sql) return null;
   if (!(await ensureSchema())) return null;
   const boardRows = await dailyBoardRows(date);
-  const totalsRows = await dailyTotalsRows();
+  const totalsRows = await dailyTotalsRows(deviceId);
   return { boardRows, totalsRows };
 }
 
