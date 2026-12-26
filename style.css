@@ -887,9 +887,54 @@ table.standings tr.me td { background: var(--green-soft); font-weight: 800; }
   border-radius: 6px; cursor: pointer; color: inherit; }
 .replay-move.current { background: var(--accent, #2e5e3f); color: #fff; font-weight: 700; }
 
-/* Premove (low-time queue) */
+/* Premove (queued on the opponent's turn) */
 .square.premove-sq { box-shadow: inset 0 0 0 4px var(--red, #c0392b); }
 .premove-hint { color: var(--red, #c0392b); font-weight: 700; }
+
+/* Step through previous moves (in game + spectate + local) */
+.history-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 6px;
+  background: var(--card);
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+}
+.history-bar.browsing { border-color: #b7791f; background: #fdf6e0; }
+.hist-btn {
+  flex: 0 0 auto;
+  min-height: 52px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 2px solid var(--green);
+  background: #fff;
+  color: var(--green-dark);
+  font-size: 1rem;
+  font-weight: 700;
+  -webkit-tap-highlight-color: transparent;
+}
+.hist-btn:active { transform: scale(0.98); }
+.hist-btn[disabled] { opacity: 0.45; cursor: not-allowed; }
+.history-label {
+  flex: 1 1 auto;
+  text-align: center;
+  font-weight: 800;
+  font-size: 1rem;
+  min-width: 0;
+}
+@media (max-width: 560px) {
+  .hist-btn { padding: 8px 8px; font-size: 0.95rem; }
+  .history-label { font-size: 0.92rem; }
+}
+/* Viewing an earlier position: warm frame, no glow, pieces dimmed
+   a touch so it never reads as the live board. Border only. */
+.board.browsing-history {
+  border-color: #b7791f;
+  box-shadow: 0 0 0 3px rgba(183, 121, 31, 0.35);
+}
+.board.browsing-history .piece { opacity: 0.85; }
 
 /* Unmissable your-turn */
 .turn-banner.your-turn {
