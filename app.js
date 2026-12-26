@@ -4583,9 +4583,15 @@
     if (remaining <= 0) endPuzzle();
   }
 
+  var lastPuzzleScrollToken = null;
   function renderPuzzle() {
     var pz = S.puzzle;
     if (!pz) { renderHome(); return; }
+    // Land at the top of the puzzle (Jaylen, 2026-12-26) — only on
+    // entering a run, never on move re-renders.
+    var scrollKey = pz.mode + ':' + pz.token;
+    var needScroll = lastPuzzleScrollToken !== scrollKey;
+    lastPuzzleScrollToken = scrollKey;
     S.screen = 'puzzle';
     var orientation = S.orientationOverride || pz.playerColor;
     var isDaily = pz.mode === 'daily';
@@ -4649,6 +4655,7 @@
       renderPuzzle();
     });
     updatePuzzleClock();
+    if (needScroll) window.scrollTo(0, 0);
   }
 
   /* ----------------------------------------------------------
