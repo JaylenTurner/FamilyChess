@@ -149,6 +149,12 @@
       title: 'Bishop Guards the Queen',
       hint: 'The bishop watches the pawn next to the king. The queen can take it safely.'
     },
+    {
+      fen: 'rn1q1bnr/ppp1kB1p/3p2p1/4N3/4P3/2N5/PPPP1PPP/R1BbK2R w KQ - 0 1',
+      type: 'mate1', mateIn: 1, phase: 'opening',
+      title: "Legal's Mate",
+      hint: 'The bishop already guards the king. A knight jump finishes the trap.'
+    },
 
     // ------------------------------------------------------ mate in 2 --
     {
@@ -260,6 +266,17 @@
       ],
       daily: '2026-12-28'
     },
+    {
+      fen: 'r4rk1/ppp2Npp/4P3/8/8/3B4/PPPP1PP1/3Q1RK1 w - - 0 1',
+      type: 'mate3', mateIn: 3, phase: 'middlegame',
+      title: 'The Greek Gift',
+      hint: 'Sacrifice the bishop by the king. Then the queen chases him back and finishes in the corner.',
+      solution: [
+        { from: 'd3', to: 'h7' }, { from: 'g8', to: 'h7' },
+        { from: 'd1', to: 'h5' }, { from: 'h7', to: 'g8' },
+        { from: 'h5', to: 'h8' }
+      ]
+    },
 
     // ------------------------------------------------- win material --
     {
@@ -349,6 +366,17 @@
         { from: 'f3', to: 'g5' }, { from: 'h7', to: 'h6' },
         { from: 'g5', to: 'f7' }, { from: 'd8', to: 'e7' },
         { from: 'f7', to: 'h8' }
+      ]
+    },
+    {
+      fen: '4k3/8/2n1b3/8/3P4/2N5/8/4K3 w - - 0 1',
+      type: 'win-material', phase: 'endgame',
+      title: 'Pawn Fork',
+      hint: 'One pawn step can attack two pieces at once. Your knight guards the pawn.',
+      goal: 'Win a piece', gain: 3,
+      solution: [
+        { from: 'd4', to: 'd5' }, { from: 'c6', to: 'b8' },
+        { from: 'd5', to: 'e6' }
       ]
     }
   ];
