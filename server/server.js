@@ -1147,8 +1147,9 @@ function handleDrawDecline(socket, room, player, msg) {
 }
 
 
-// "+2 minutes" (Jaylen, 2026-12-14): a seated player asks for two extra
-// minutes on their own clock; the opponent accepts or declines. The
+// "Ask +2:00" (Jaylen, 2026-12-14; both clocks 2026-12-26): a seated
+// player asks to add two minutes to BOTH clocks; the opponent accepts
+// or declines. The
 // request stays pending across moves (clock pressure is the point) and
 // clears when answered, cancelled, or the game finishes.
 const TIME_REQUEST_MS = 120000;
@@ -1193,12 +1194,12 @@ function handleTimeAccept(socket, room, player, msg) {
   }
   if (flagIfExpired(room, game)) return sendError(socket, 'time out');
   const requesterId = game.timeRequestBy;
-  const requesterColor = game.whiteId === requesterId ? 'w' : 'b';
-  // Adding to the stored clock is correct even while it is running:
+  // Adding to the stored clocks is correct even while one is running:
   // elapsed time is only deducted from clockUpdatedAt on the next move
-  // (or freezeClock), so the requester gains exactly 2:00 of remaining
+  // (or freezeClock), so both players gain exactly 2:00 of remaining
   // time and clockUpdatedAt must NOT move.
-  game.clocksMs[requesterColor] += TIME_REQUEST_MS;
+  game.clocksMs.w += TIME_REQUEST_MS;
+  game.clocksMs.b += TIME_REQUEST_MS;
   game.timeRequestBy = null;
   setTimeNotice(game, 'accepted', requesterId);
   broadcast(room);

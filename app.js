@@ -126,25 +126,77 @@
   }
 
   var MODE_INFO = {
-    duel:        { icon: '♞', name: 'Play a Friend',       desc: 'One game against one person. Make a room, family taps Join.' },
-    koth:        { icon: '♜', name: 'King of the Hill',    desc: 'Winner stays on. Everyone else lines up for their turn.' },
-    tournament:  { icon: '♛', name: 'Tournament',          desc: '4 players. Two semi-finals, then a final for the crown.' },
-    roundrobin:  { icon: '♝', name: 'Round Robin League',  desc: 'Everybody plays everybody. Most points wins the league.' },
-    computer:    { icon: '♟', name: 'Play the Computer',   desc: 'Practice on your own, easy to hard.' },
-    pass:        { icon: '♙', name: 'Pass & Play',         desc: 'Two people, one phone or tablet. Take turns.' },
-    puzzle:      { icon: '♔', name: 'Puzzle Rush',         desc: 'Find checkmate, fast. How many can you solve in 3 minutes?' },
-    howto:       { icon: '?', name: 'How to Play',         desc: 'New to chess? Start here. Plain words, no jargon.' }
+    duel:        { name: 'Friend',          desc: '1 vs 1 online' },
+    koth:        { name: 'King of the Hill', desc: 'Winner stays' },
+    tournament:  { name: 'Tournament',       desc: 'Bracket' },
+    roundrobin:  { name: 'Round Robin',      desc: 'All vs all' },
+    computer:    { name: 'Computer',         desc: 'Solo' },
+    pass:        { name: 'Pass & Play',      desc: 'Same phone' },
+    puzzle:      { name: 'Puzzle Rush',      desc: '3 minutes' },
+    howto:       { name: 'How to Play',      desc: 'Plain words' }
   };
+
+  // Inline stroke icons (v2: no emoji chrome).
+  function icon(name) {
+    var paths = {
+      gear: '<circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/>',
+      volume: '<path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/>',
+      mute: '<path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16 9l6 6M22 9l-6 6"/>',
+      back: '<path d="M14.5 5.5L8 12l6.5 6.5"/>',
+      close: '<path d="M6 6l12 12M18 6L6 18"/>',
+      flip: '<path d="M7 4v13M7 4L4 7M7 4l3 3M17 20V7M17 20l3-3M17 20l-3-3"/>',
+      clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+      draw: '<path d="M7 12h10M7 8h10M7 16h10"/>',
+      flag: '<path d="M5 21V4"/><path d="M5 4h12l-2.5 4L17 12H5"/>',
+      eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
+      table: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+      bolt: '<path d="M13 2L4.5 13.5H11L9.5 22 19 10h-6.5L13 2z"/>',
+      book: '<path d="M5 3h13a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H5z"/><path d="M5 3v18M9 7h6"/>',
+      bulb: '<path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 1 3.5 10.9c-.7.5-1 1.2-1 2.1h-5c0-.9-.3-1.6-1-2.1A6 6 0 0 1 12 3z"/>',
+      skip: '<path d="M6 5l8 7-8 7V5zM16 5v14"/>',
+      share: '<path d="M12 3v12M8 6l4-4 4 4"/><path d="M5 13v7h14v-7"/>',
+      play: '<path d="M7 4.5l13 7.5-13 7.5v-15z"/>',
+      pause: '<path d="M7 4v16M17 4v16"/>'
+    };
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+      'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" ' +
+      'aria-hidden="true">' + (paths[name] || '') + '</svg>';
+  }
+
+  // Bottom sheet (Play menu, Board settings, Table). One at a time.
+  var sheetCleanup = null;
+  function openSheet(title, bodyHTML, onMount) {
+    closeSheet();
+    overlayRoot.innerHTML =
+      '<div class="sheet-backdrop" id="sheet-backdrop"><div class="sheet" ' +
+      'role="dialog" aria-modal="true" aria-label="' + esc(title) + '">' +
+      '<div class="sheet-head"><span class="sheet-title">' + esc(title) +
+      '</span><button type="button" class="icon-btn" id="sheet-close" ' +
+      'aria-label="Close">' + icon('close') + '</button></div>' +
+      bodyHTML + '</div></div>';
+    var backdrop = $('#sheet-backdrop');
+    backdrop.addEventListener('click', function (e) {
+      if (e.target === backdrop) closeSheet();
+    });
+    $('#sheet-close').addEventListener('click', closeSheet);
+    if (onMount) onMount();
+  }
+  function closeSheet() {
+    if (sheetCleanup) { try { sheetCleanup(); } catch (e) {} sheetCleanup = null; }
+    overlayRoot.innerHTML = '';
+  }
 
   var S = {
     screen: 'home',            // home | options | howto | online | local | puzzle | puzzle-done
     name: store('fc-name') || '',
     showCoords: store('fc-coords') !== 'off',
     turnAlert: store('fc-turn-alert') !== 'off',
+    confirmMoves: store('fc-confirm-moves') !== 'off', // default ON (Jaylen)
+    soundOn: store('fc-sound') !== 'off',
     boardTheme: store('fc-board-theme') || 'green', // green | brown | purple | blue
     profileTab: 'record',        // record | settings (My Profile tabs)
     options: {
-      mode: 'duel',
+      mode: 'computer',
       timerSec: 600,           // 300 = 5 min, 600 = 10 min, 0 = no timer
       color: 'random',         // duel + computer: white | black | random
       chess960: false,
@@ -457,14 +509,9 @@
     var idx = historyBrowse.idx == null ? total : historyBrowse.idx;
     var browsing = isBrowsingHistory();
     var label;
-    if (!total) label = 'No moves yet';
-    else if (!browsing) label = '● Live · ' + total + (total === 1 ? ' move' : ' moves');
-    else if (idx === 0) label = 'Starting position (0 of ' + total + ')';
-    else {
-      label = 'Move ' + Math.ceil(idx / 2) +
-        (idx % 2 === 1 ? ' — White: ' : ' — Black: ') +
-        historyBrowse.sans[idx - 1] + ' (' + idx + ' of ' + total + ')';
-    }
+    if (!total) label = 'Live';
+    else if (!browsing) label = 'Live';
+    else label = idx + ' / ' + total;
     var locked = boardUI.preview || dragState.active;
     function btn(act, text, disabled, aria) {
       return '<button type="button" class="hist-btn" data-hist="' + act + '"' +
@@ -472,11 +519,11 @@
         ' aria-label="' + aria + '">' + text + '</button>';
     }
     return '<div class="history-bar' + (browsing ? ' browsing' : '') + '">' +
-      btn('start', '⏮ Start', idx === 0, 'Back to the starting position') +
-      btn('prev', '◀ Prev', idx === 0, 'Previous move') +
+      btn('start', '⏮', idx === 0, 'Back to the starting position') +
+      btn('prev', '◀', idx === 0, 'Previous move') +
       '<span class="history-label" role="status">' + esc(label) + '</span>' +
-      btn('next', 'Next ▶', !browsing, 'Next move') +
-      btn('live', '● Live', !browsing, 'Back to the live position') +
+      btn('next', '▶', !browsing, 'Next move') +
+      btn('live', 'Live', !browsing, 'Back to the live position') +
       '</div>';
   }
 
@@ -915,10 +962,11 @@
     // Low on time (clock in the red): skip Confirm so the move
     // counts the instant the destination is tapped. A promotion
     // auto-queens, the usual choice under time pressure.
-    var instant = false;
+    var instant = !S.confirmMoves;
     try {
-      instant = !!(boardUI.current.instantMove && boardUI.current.instantMove());
-    } catch (e) { instant = false; }
+      instant = instant ||
+        !!(boardUI.current.instantMove && boardUI.current.instantMove());
+    } catch (e) { /* keep toggle value */ }
     if (instant) {
       boardUI.selected = null;
       boardUI.preview = null;
@@ -944,109 +992,86 @@
     var slot = boardUI.confirmSlot;
     if (!slot) return;
     var opts = boardUI.current;
-    // History bar lives under your name/time/captured row when the
-    // screen provides a slot for it (Jaylen, 2026-12-25); otherwise
-    // it rides at the top of the confirm slot as before.
-    var histHTML = '';
     if (boardUI.historySlot) {
       boardUI.historySlot.innerHTML = historyBarHTML();
       bindHistoryBar(boardUI.historySlot);
-    } else {
-      histHTML = historyBarHTML();
     }
 
     if (!boardUI.preview) {
       if (isBrowsingHistory()) {
-        slot.innerHTML = histHTML +
-          '<div class="confirm-hint">Viewing an earlier position — ' +
-          'tap ● Live to get back to the game.</div>';
-        bindHistoryBar(slot);
+        slot.innerHTML = '<div class="confirm-hint">Viewing history — tap Live to play.</div>';
         return;
       }
+      if (opts && opts.noticeHTML) { slot.innerHTML = opts.noticeHTML; return; }
       if (opts && opts.premove) {
-        slot.innerHTML = histHTML + '<div class="confirm-hint premove-hint">Premove set: ' +
-          esc(squareName(opts.premove.from)) + ' → ' + esc(squareName(opts.premove.to)) +
-          ' — it plays the instant your turn starts (costs 0.1s). ' +
-          '<button type="button" class="big-btn btn-ghost" id="cancel-premove-btn">Cancel</button></div>';
-        bindHistoryBar(slot);
+        slot.innerHTML = '<div class="ask-row"><span class="ask-text">Premove ' +
+          esc(squareName(opts.premove.from)) + ' → ' +
+          esc(squareName(opts.premove.to)) + '</span>' +
+          '<button type="button" class="big-btn btn-secondary" id="cancel-premove-btn">Cancel</button></div>';
         var cp = $('#cancel-premove-btn', slot);
         if (cp) cp.addEventListener('click', function () {
           if (opts.onCancelPremove) opts.onCancelPremove();
         });
         return;
       }
+      if (opts && opts.controlsHTML) { slot.innerHTML = opts.controlsHTML; return; }
       var hint = '';
       if (opts && opts.premoveColor && !canMoveNow()) {
-        hint = 'Their turn — tap or drag your piece to plan. Drop it to ' +
-          'premove, or hold it and drop when your turn starts.';
+        hint = 'Their turn — plan or premove.';
+      } else if (opts && opts.movable && canMoveNow()) {
+        hint = boardUI.selected != null ? 'Tap a dotted square.' : 'Your move.';
       }
-      if (opts && opts.movable && canMoveNow()) {
-        var instantNow = false;
-        try { instantNow = !!(opts.instantMove && opts.instantMove()); } catch (e) {}
-        if (instantNow) {
-          hint = 'Low on time — moves count right away, no Confirm needed.';
-        } else {
-          hint = boardUI.selected != null
-            ? 'Now tap a dotted square to see the move.'
-            : 'Tap or drag one of your pieces.';
-        }
-      }
-      slot.innerHTML = histHTML +
-        (hint ? '<div class="confirm-hint">' + esc(hint) + '</div>' : '');
-      bindHistoryBar(slot);
+      slot.innerHTML = hint
+        ? '<div class="confirm-hint">' + esc(hint) + '</div>' : '';
       return;
     }
 
     var p = boardUI.preview;
     var isPromotion = p.choices.some(function (m) { return !!m.promotion; });
-    var promoHTML = '';
-    if (isPromotion) {
+    if (isPromotion && !p.promoChosen) {
       var moverColor = opts.state.turn;
-      var names = { q: 'Queen', r: 'Rook', b: 'Bishop', n: 'Knight' };
-      promoHTML = '<p><strong>Your pawn reached the end!</strong> What should it become?</p><div class="promo-row">' +
+      slot.innerHTML = '<div class="confirm-bar" role="group" ' +
+        'aria-label="Choose promotion piece"><span class="confirm-text">' +
+        'Promote to</span><div class="promo-row">' +
         ['q', 'r', 'b', 'n'].map(function (kind) {
           var piece = moverColor === 'w' ? kind.toUpperCase() : kind;
-          var active = p.move.promotion && String(p.move.promotion).toLowerCase() === kind;
-          return '<button type="button" class="promo-btn' + (active ? ' active' : '') +
-            '" data-promo="' + kind + '" aria-pressed="' + (active ? 'true' : 'false') + '">' +
-            '<span class="promo-glyph piece ' + (moverColor === 'w' ? 'white' : 'black') + '">' +
-            pieceImg(piece, 'promo-img') + '</span>' + names[kind] + '</button>';
-        }).join('') + '</div>';
+          return '<button type="button" class="promo-btn" data-promo="' +
+            kind + '" aria-label="' + PIECE_NAMES[kind] + '">' +
+            pieceImg(piece, 'promo-img') + '</button>';
+        }).join('') + '</div></div>';
+      $$('.promo-btn', slot).forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var match = null;
+          p.choices.forEach(function (m) {
+            if (m.promotion &&
+                String(m.promotion).toLowerCase() === btn.dataset.promo) match = m;
+          });
+          if (!match) return;
+          p.move = match;
+          p.promoChosen = true;
+          p.stateAfter = applyMove(boardUI.current.state, match);
+          p.san = moveSAN(boardUI.current.state, match);
+          refreshBoard();
+        });
+      });
+      return;
     }
 
-    slot.innerHTML = histHTML +
+    slot.innerHTML =
       '<div class="confirm-bar" role="group" aria-label="Confirm your move">' +
-      '<div class="confirm-text">Move ' + esc(squareName(p.from)) + ' to ' + esc(squareName(p.to)) +
-      (p.san ? ' <span class="muted">(' + esc(p.san) + ')</span>' : '') + '?</div>' +
-      promoHTML +
-      '<div class="confirm-hint">Double-tap the board to confirm.</div>' +
-      '<div class="btn-row">' +
+      '<span class="confirm-text">' + esc(squareName(p.from)) + ' → ' +
+      esc(squareName(p.to)) +
+      (p.move.promotion ? ' =' + esc(String(p.move.promotion).toUpperCase()) : '') +
+      '</span>' +
       '<button type="button" class="big-btn btn-secondary" id="cancel-move-btn">Cancel</button>' +
-      '<button type="button" class="big-btn btn-primary" id="confirm-move-btn">✓ Confirm Move</button>' +
-      '</div></div>';
-    bindHistoryBar(slot);
-
-    $$('.promo-btn', slot).forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        var kind = btn.dataset.promo;
-        var match = null;
-        p.choices.forEach(function (m) {
-          if (m.promotion && String(m.promotion).toLowerCase() === kind) match = m;
-        });
-        if (!match) return;
-        p.move = match;
-        p.stateAfter = applyMove(boardUI.current.state, match);
-        p.san = moveSAN(boardUI.current.state, match);
-        refreshBoard();
-      });
-    });
+      '<button type="button" class="big-btn" id="confirm-move-btn">Confirm</button>' +
+      '</div>';
 
     var cancelBtn = $('#cancel-move-btn', slot);
     if (cancelBtn) cancelBtn.addEventListener('click', function () {
       boardUI.preview = null;
       refreshBoard();
     });
-
     var confirmBtn = $('#confirm-move-btn', slot);
     if (confirmBtn) confirmBtn.addEventListener('click', confirmPreview);
   }
@@ -1065,7 +1090,7 @@
   // player has tapped something, which joining a game covers.
   var audioCtx = null;
   function turnAlert() {
-    if (!S.turnAlert) return;
+    if (!S.turnAlert || !S.soundOn) return;
     try { if (navigator.vibrate) navigator.vibrate([90, 60, 90]); } catch (e) {}
     try {
       var AC = window.AudioContext || window.webkitAudioContext;
@@ -1091,65 +1116,127 @@
   // board + confirm bar in the middle, side panel for moves and buttons.
   // Names/clocks/captured rows are filled by fillPlayerBars().
   function gameSkeletonHTML(turnBannerHTML, sidePanelHTML) {
-    // Turn banner disabled 2026-12-14 (Jaylen): it made the screen bounce
-    // when moves came fast. Callers now pass '' and the green board border
-    // + sound/buzz say "your turn". The old banner-building code is kept
-    // commented out at each call site, and .turn-banner CSS is kept, so
-    // bringing it back is just un-commenting those blocks.
-    return '<div class="game-layout">' +
-      '<div class="board-col">' +
+    // v2 shell: player bar / board / player bar / history / fixed
+    // 60px control zone / last-move line. The old side panel (moves,
+    // standings, players) lives in the Table sheet now.
+    S._tableHTML = sidePanelHTML || '';
+    return '<div class="game-layout"><div class="board-col">' +
       turnBannerHTML +
       '<div id="bar-top"></div>' +
       '<div id="board-slot"></div>' +
-      '<div id="confirm-slot" class="confirm-slot"></div>' +
       '<div id="bar-bottom"></div>' +
-      '<div id="history-slot" class="confirm-slot"></div>' +
-      '</div>' +
-      '<div class="side-panel">' + sidePanelHTML + '</div>' +
-      '</div>';
+      '<div id="history-slot"></div>' +
+      '<div id="confirm-slot" class="confirm-slot"></div>' +
+      '<div class="last-move-line" id="last-move-line"></div>' +
+      '</div></div>';
+  }
+
+  function lastMoveLineHTML(sans) {
+    if (!sans || !sans.length) return '';
+    var i = sans.length - 1;
+    var pairStart = i - (i % 2);
+    return (pairStart / 2 + 1) + '. ' + esc(sans[pairStart]) +
+      (sans[pairStart + 1] ? ' ' + esc(sans[pairStart + 1]) : '');
+  }
+  function paintLastMove(sans) {
+    var el = $('#last-move-line');
+    if (el) el.textContent = '';
+    if (el) el.innerHTML = lastMoveLineHTML(sans);
+  }
+
+  function ctlBtn(action, iconName, label, extra) {
+    return '<button type="button" class="ctl-btn' +
+      (extra && extra.cls ? ' ' + extra.cls : '') + '" data-action="' +
+      action + '"' + (extra && extra.attrs ? ' ' + extra.attrs : '') +
+      (extra && extra.disabled ? ' disabled' : '') + '>' +
+      icon(iconName) + '<span>' + esc(label) + '</span></button>';
   }
 
   function playerBarHTML(name, sub, clockId, clockColor, capturedHTML) {
     return '<div class="player-bar">' +
-      '<div class="player-name">' + esc(name) +
-      (sub ? ' <span class="player-sub">' + esc(sub) + '</span>' : '') + '</div>' +
-      '<div class="clock" id="' + clockId + '" data-clock-color="' + clockColor + '">--:--</div>' +
-      '</div>' + capturedHTML;
+      '<span class="player-name">' + esc(name) +
+      (sub ? ' <span class="player-sub">' + esc(sub) + '</span>' : '') +
+      '</span>' + capturedHTML +
+      '<span class="clock" id="' + clockId + '" data-clock-color="' +
+      clockColor + '">--:--</span></div>';
   }
 
   function settingsRowHTML(extraHTML) {
-    return '<div class="settings-row">' +
-      '<label class="check-row"><input type="checkbox" id="coords-toggle"' +
-      (S.showCoords ? ' checked' : '') + '> Square labels (a–h, 1–8)</label>' +
-      '<label class="check-row"><input type="checkbox" id="turn-alert-toggle"' +
-      (S.turnAlert ? ' checked' : '') + '> Your-turn sound</label>' +
-      '<button type="button" class="big-btn btn-ghost" data-action="flip-board">Flip board</button>' +
-      (extraHTML || '') +
-      '</div>';
+    return ''; // v2: board settings live in the gear sheet
   }
 
   function bindSettingsRow(onFlip) {
-    var toggle = $('#coords-toggle');
-    if (toggle) toggle.addEventListener('change', function () {
-      S.showCoords = toggle.checked;
-      store('fc-coords', S.showCoords ? 'on' : 'off');
-      refreshBoard();
-    });
-    var alertToggle = $('#turn-alert-toggle');
-    if (alertToggle) alertToggle.addEventListener('change', function () {
-      S.turnAlert = alertToggle.checked;
-      store('fc-turn-alert', S.turnAlert ? 'on' : 'off');
-      if (S.turnAlert) turnAlert();
-    });
-    var flipBtn = $('[data-action="flip-board"]');
-    if (flipBtn && onFlip) flipBtn.addEventListener('click', onFlip);
+    S._flipHandler = onFlip || null;
   }
 
-  function topBarHTML() {
+  function openSettings() {
+    function toggleRow(key, name, help, on) {
+      return '<div class="setting-row"><div class="setting-text">' +
+        '<div class="setting-name">' + esc(name) + '</div>' +
+        (help ? '<div class="setting-help">' + esc(help) + '</div>' : '') +
+        '</div><button type="button" class="switch" role="switch" ' +
+        'aria-checked="' + (on ? 'true' : 'false') + '" data-setting="' +
+        key + '" aria-label="' + esc(name) + '"></button></div>';
+    }
+    var body =
+      '<div class="sheet-label">Board color</div>' +
+      '<div class="theme-grid" role="group" aria-label="Board color">' +
+      BOARD_THEMES.map(function (t) {
+        var chosen = S.boardTheme === t.id;
+        return '<button type="button" class="theme-btn' +
+          (chosen ? ' chosen' : '') + '" data-action="board-theme" ' +
+          'data-theme="' + t.id + '" aria-pressed="' + chosen + '">' +
+          '<span class="theme-swatch" style="--sw-light:' + t.light +
+          ';--sw-dark:' + t.dark + '" aria-hidden="true"></span>' +
+          '<span class="theme-name">' + t.name + '</span></button>';
+      }).join('') + '</div>' +
+      '<div class="sheet-label">Board</div>' +
+      toggleRow('confirm', 'Confirm moves', 'Preview first, then confirm. Instant under 0:30.', S.confirmMoves) +
+      toggleRow('coords', 'Square labels', '', S.showCoords) +
+      toggleRow('turn-sound', 'Your-turn sound', '', S.turnAlert) +
+      (S._flipHandler
+        ? '<div class="btn-row"><button type="button" class="big-btn btn-secondary btn-block" id="settings-flip">Flip board</button></div>'
+        : '');
+    openSheet('Board', body, function () {
+      $$('.switch', overlayRoot).forEach(function (sw) {
+        sw.addEventListener('click', function () {
+          var key = sw.dataset.setting;
+          var on = sw.getAttribute('aria-checked') !== 'true';
+          sw.setAttribute('aria-checked', on ? 'true' : 'false');
+          if (key === 'confirm') {
+            S.confirmMoves = on;
+            store('fc-confirm-moves', on ? 'on' : 'off');
+            if (!on && boardUI.preview) confirmPreview();
+          } else if (key === 'coords') {
+            S.showCoords = on;
+            store('fc-coords', on ? 'on' : 'off');
+            refreshBoard();
+            paintHomeBoard();
+          } else if (key === 'turn-sound') {
+            S.turnAlert = on;
+            store('fc-turn-alert', on ? 'on' : 'off');
+            if (on) turnAlert();
+          }
+        });
+      });
+      var flipBtn = $('#settings-flip');
+      if (flipBtn) flipBtn.addEventListener('click', function () {
+        closeSheet();
+        if (S._flipHandler) S._flipHandler();
+      });
+    });
+  }
+
+  function topBarHTML(title, opts) {
+    opts = opts || {};
     return '<div class="topbar">' +
-      '<div class="brand"><span class="brand-piece">♞</span> Family Chess Club</div>' +
-      '<button type="button" class="big-btn btn-ghost" data-action="go-home">Home</button>' +
-      '</div>';
+      (opts.noBack ? '<span class="icon-btn" aria-hidden="true"></span>'
+        : '<button type="button" class="icon-btn" data-action="go-home" aria-label="Home">' +
+          icon('back') + '</button>') +
+      '<span class="topbar-title">' + esc(title || '') + '</span>' +
+      (opts.extra || '') +
+      '<button type="button" class="icon-btn" data-action="open-settings" aria-label="Board settings">' +
+      icon('gear') + '</button></div>';
   }
 
   /* ----------------------------------------------------------
@@ -1176,11 +1263,14 @@
   }
 
   function requireName() {
-    var name = readNameInput();
+    var name = S.name || readNameInput();
     if (!name) {
-      toast('First, type your name at the top — so family knows who they are playing.');
-      var input = $('#name-input');
-      if (input) { input.focus(); input.scrollIntoView({ block: 'center' }); }
+      toast('Add your name first.');
+      var input = $('#sheet-name') || $('#name-input');
+      if (input) {
+        input.classList.add('shake-name');
+        input.focus();
+      }
       return null;
     }
     return name;
@@ -1363,34 +1453,30 @@
       rows += '<tr><td class="move-num">' + (i / 2 + 1) + '.</td>' + cell(i) + cell(i + 1) + '</tr>';
     }
 
-    appEl.innerHTML = topBarHTML() +
-      '<div class="card replay-card"><h1 class="center">Game Replay</h1>' +
-      '<p class="center muted">' + resultText + '</p>' +
-      '<div id="replay-board"></div><div id="replay-confirm"></div>' +
-      '<p class="center replay-status"><strong>' + esc(moveLabel) + '</strong>' +
-      ' <span class="muted">(' + idx + ' of ' + total + ' moves)</span></p>' +
-      (replay.truncated
-        ? '<p class="center muted">This older game could only be rebuilt partway.</p>' : '') +
-      '<div class="btn-row replay-controls">' +
-      '<button type="button" class="big-btn btn-secondary" data-action="replay-start"' +
-        (idx === 0 ? ' disabled' : '') + ' aria-label="Back to start">⏮ Start</button>' +
-      '<button type="button" class="big-btn btn-secondary" data-action="replay-prev"' +
-        (idx === 0 ? ' disabled' : '') + ' aria-label="Previous move">◀ Prev</button>' +
-      '<button type="button" class="big-btn btn-primary" data-action="replay-play">' +
-        (replay.timer ? '⏸ Pause' : '▶ Play') + '</button>' +
-      '<button type="button" class="big-btn btn-secondary" data-action="replay-next"' +
-        (idx >= total ? ' disabled' : '') + ' aria-label="Next move">Next ▶</button>' +
-      '<button type="button" class="big-btn btn-secondary" data-action="replay-end"' +
-        (idx >= total ? ' disabled' : '') + ' aria-label="Jump to end">End ⏭</button>' +
-      '</div>' +
-      '<div class="btn-row" style="justify-content:center">' +
-      '<button type="button" class="big-btn btn-ghost" data-action="replay-flip">Flip board</button>' +
-      '<button type="button" class="big-btn btn-ghost" data-action="open-profile">Back to Profile</button>' +
-      '</div>' +
-      (total
-        ? '<div class="move-list" id="replay-moves"><table>' + rows + '</table></div>'
-        : '<p class="center muted">No moves were played in this game.</p>') +
-      '</div>';
+    S._tableHTML = total
+      ? '<div class="panel-card"><h3>Moves</h3><div class="move-list" id="replay-moves"><table>' + rows + '</table></div></div>'
+      : '<p class="muted">No moves.</p>';
+    appEl.innerHTML = '<div class="screen">' + topBarHTML(resultText) +
+      '<div id="bar-top"></div>' +
+      '<div id="replay-board"></div>' +
+      '<div id="bar-bottom"></div>' +
+      '<div class="history-bar"><span class="history-label">' +
+      esc(moveLabel) + ' · ' + idx + ' / ' + total + '</span></div>' +
+      '<div id="replay-confirm" class="confirm-slot"></div>' +
+      '<div class="last-move-line"></div></div>';
+    var capR = capturedInfo(replay.states[idx]);
+    function replayBar(color, clockId) {
+      var list = color === 'w' ? capR.byWhite : capR.byBlack;
+      var diff = color === 'w' ? capR.diff : -capR.diff;
+      return playerBarHTML(color === 'w' ? replay.whiteName : replay.blackName,
+        colorWord(color), clockId, color,
+        capturedRowHTML(list, color === 'w' ? 'b' : 'w', diff));
+    }
+    var topC = replay.orientation === 'w' ? 'b' : 'w';
+    $('#bar-top').innerHTML = replayBar(topC, 'clock-top');
+    $('#bar-bottom').innerHTML = replayBar(replay.orientation, 'clock-bottom');
+    // No clocks in replay: hide the clock pills.
+    $$('.clock').forEach(function (el) { el.style.display = 'none'; });
 
     mountBoard($('#replay-board'), $('#replay-confirm'), {
       state: replay.states[idx],
@@ -1398,8 +1484,25 @@
       movable: null,
       lastMove: replay.lastMoves[idx],
       hintSq: null,
+      controlsHTML: '<div class="ctl-row">' +
+        '<button type="button" class="ctl-btn" data-action="replay-start"' +
+        (idx === 0 ? ' disabled' : '') + '><span style="font-size:1rem">⏮</span><span>Start</span></button>' +
+        '<button type="button" class="ctl-btn" data-action="replay-prev"' +
+        (idx === 0 ? ' disabled' : '') + '><span style="font-size:1rem">◀</span><span>Prev</span></button>' +
+        '<button type="button" class="ctl-btn" data-action="replay-play">' +
+        icon(replay.timer ? 'pause' : 'play') + '<span>' +
+        (replay.timer ? 'Pause' : 'Play') + '</span></button>' +
+        '<button type="button" class="ctl-btn" data-action="replay-next"' +
+        (idx >= total ? ' disabled' : '') + '><span style="font-size:1rem">▶</span><span>Next</span></button>' +
+        ctlBtn('replay-flip', 'flip', 'Flip') +
+        ctlBtn('open-table', 'table', 'Moves') +
+        '</div>',
       contextKey: 'replay:' + idx + ':' + replay.orientation,
       onConfirm: function () { /* watching only */ }
+    });
+    bindSettingsRow(function () {
+      replay.orientation = replay.orientation === 'w' ? 'b' : 'w';
+      renderReplay();
     });
     // Keep the current move visible inside the move list only —
     // never scroll the whole page while stepping through.
@@ -1653,6 +1756,11 @@
       var me = deviceId();
       var mine = board.players.filter(function (p) { return p.deviceId === me; })[0] ||
         { wins: 0, losses: 0, draws: 0, games: 0 };
+      var hero = $('#records-wl');
+      if (hero) {
+        hero.textContent = mine.wins + '–' + mine.losses +
+          (mine.draws ? '–' + mine.draws : '');
+      }
       var names = {};
       board.players.forEach(function (p) { names[p.deviceId] = p.name; });
 
@@ -1676,7 +1784,25 @@
         { w: mine.wins, l: mine.losses, d: mine.draws }, vsRows,
         data.myGames || null, me);
 
-      var ranked = board.players.filter(function (p) { return p.games > 0; });
+      // Merge duplicate names for display (two ACs, 2026-12-26).
+      var byName = {};
+      board.players.forEach(function (p) {
+        var key = String(p.name || '').trim().toLowerCase();
+        if (!byName[key]) {
+          byName[key] = { deviceId: p.deviceId, name: p.name, wins: 0,
+            losses: 0, draws: 0, games: 0, ids: [] };
+        }
+        var agg = byName[key];
+        agg.wins += p.wins; agg.losses += p.losses;
+        agg.draws += p.draws; agg.games += p.games;
+        agg.ids.push(p.deviceId);
+        if (p.deviceId === me) agg.deviceId = me;
+      });
+      var ranked = Object.keys(byName).map(function (k) { return byName[k]; })
+        .filter(function (p) { return p.games > 0; })
+        .sort(function (a, b) {
+          return b.wins - a.wins || b.games - a.games;
+        });
       if (ranked.length) {
         // Everyone's head-to-head, built from the same matrix, so each
         // leaderboard row can drop down into "how they did vs each person".
@@ -1702,14 +1828,21 @@
           modesByPlayer[r.deviceId][r.mode || 'other'] = r;
         });
 
-        html += '<h3>Family leaderboard</h3>' +
-          '<p class="muted">Tap a name to see how they have done against ' +
-          'each person and in each game mode.</p>' +
+        html += '<h3>Standings</h3>' +
           '<div class="leaderboard">' +
           ranked.map(function (p, idx) {
             var mineRow = p.deviceId === me;
-            var oppRows = Object.keys(vsByPlayer[p.deviceId] || {}).map(function (id) {
-              var r = vsByPlayer[p.deviceId][id];
+            var mergedVs = {};
+            (p.ids || [p.deviceId]).forEach(function (pid) {
+              Object.keys(vsByPlayer[pid] || {}).forEach(function (id) {
+                var r0 = vsByPlayer[pid][id];
+                var acc = mergedVs[id] || { w: 0, l: 0, d: 0 };
+                acc.w += r0.w; acc.l += r0.l; acc.d += r0.d;
+                mergedVs[id] = acc;
+              });
+            });
+            var oppRows = Object.keys(mergedVs).map(function (id) {
+              var r = mergedVs[id];
               return { name: names[id] || 'Family', w: r.w, l: r.l, d: r.d,
                 you: id === me };
             }).sort(function (a, b) {
@@ -1731,7 +1864,16 @@
                 }).join('')
               : '<p class="muted">No games against anyone yet.</p>';
             var modeOrder = ['duel', 'koth', 'tournament', 'roundrobin'];
-            var myModes = modesByPlayer[p.deviceId] || {};
+            var myModes = {};
+            (p.ids || [p.deviceId]).forEach(function (pid) {
+              Object.keys(modesByPlayer[pid] || {}).forEach(function (m) {
+                var r0 = modesByPlayer[pid][m];
+                var acc = myModes[m] || { wins: 0, losses: 0, draws: 0, games: 0 };
+                acc.wins += r0.wins; acc.losses += r0.losses;
+                acc.draws += r0.draws; acc.games += r0.games;
+                myModes[m] = acc;
+              });
+            });
             var modeRows = modeOrder.concat(
               Object.keys(myModes).filter(function (m) {
                 return modeOrder.indexOf(m) === -1;
@@ -1768,7 +1910,7 @@
       }
 
       if (board.recent && board.recent.length) {
-        html += '<h3>Recent games</h3><p class="muted">Tap a game to watch it again, move by move.</p><ul class="recent-list">' +
+        html += '<h3>Recent</h3><ul class="recent-list">' +
           board.recent.map(function (g) {
             var text = !g.winnerDevice
               ? esc(g.whiteName) + ' drew with ' + esc(g.blackName)
@@ -1784,14 +1926,12 @@
 
       html += '<div class="profile-code-box"><p><strong>Your profile code:</strong> ' +
         '<span class="profile-code">' + esc(data.profileCode || '') + '</span></p>' +
-        '<p class="muted">Keep this somewhere safe. If you get a new phone, open ' +
-        'My Profile there and enter this code to bring your whole record with you. ' +
-        'You never need it just to play.</p>' +
+        '<p class="muted">New phone? Enter this code there to bring your record.</p>' +
         '<div class="join-row"><input class="text-input" id="claim-code" type="text" ' +
         'autocomplete="off" autocapitalize="characters" maxlength="12" ' +
         'placeholder="XXXX-XXXX" aria-label="Profile code">' +
         '<button type="button" class="big-btn btn-secondary" data-action="claim-profile">' +
-        'Bring my record here</button></div></div>';
+        'Bring record here</button></div></div>';
 
       slot.innerHTML = html;
     }).catch(function () { /* offline or waking up: local view stays */ });
@@ -1819,6 +1959,7 @@
 
   function renderProfile() {
     S.screen = 'profile';
+    S._flipHandler = null;
     var profile = loadProfile();
     var rows = Object.keys(profile.opponents).map(function (k) {
       return profile.opponents[k];
@@ -1827,104 +1968,85 @@
     });
     var tw = 0, tl = 0, td = 0;
     rows.forEach(function (r) { tw += r.w; tl += r.l; td += r.d; });
-
-    // On-device view first; the central record book replaces it when
-    // it answers (same layout, plus form/colour/week analytics).
     var body = profileAnalyticsHTML({ w: tw, l: tl, d: td }, rows, null, null);
-    var onRecord = S.profileTab !== 'settings';
-
-    appEl.innerHTML = topBarHTML() +
-      '<div class="card"><h1 class="center">My Profile</h1>' +
-      '<div class="tabs" role="group" aria-label="Profile sections">' +
-      '<button type="button" class="tab-btn' + (onRecord ? ' active' : '') +
-      '" data-action="profile-tab" data-tab="record">My Record</button>' +
-      '<button type="button" class="tab-btn' + (!onRecord ? ' active' : '') +
-      '" data-action="profile-tab" data-tab="settings">Settings</button></div>' +
-      '<div id="profile-record-panel"' + (onRecord ? '' : ' class="hidden"') + '>' +
-      '<p class="center muted">This profile lives on this device, so it stays yours ' +
-      'no matter what name you type when you join a game. ' +
-      'Each family member is tracked by their own device too, so the record ' +
-      'stays right even if they change their name.</p>' +
-      '<div id="profile-body">' + body + '</div></div>' +
-      '<div id="profile-settings-panel"' + (onRecord ? ' class="hidden"' : '') + '>' +
-      boardThemePickerHTML() + '</div>' +
-      '<div class="btn-row" style="justify-content:center">' +
-      '<button type="button" class="big-btn btn-secondary" data-action="go-home">Back to Home</button>' +
-      // Reset button removed 2026-12-14 (Jaylen): stats resets are done
-      // by asking Milo, not from this screen. Old button kept commented:
-      // (rows.length
-      //   ? '<button type="button" class="big-btn btn-ghost" data-action="reset-profile">Reset my record</button>'
-      //   : '') +
-      '</div></div>';
-    window.scrollTo(0, 0);
+    appEl.innerHTML = '<div class="screen">' + topBarHTML('Records') +
+      '<div class="records-hero"><div class="records-wl" id="records-wl">' +
+      tw + '–' + tl + (td ? '–' + td : '') + '</div>' +
+      '<div class="records-caption">' + esc(S.name || 'You') +
+      ' · wins–losses' + (td ? '–draws' : '') + '</div></div>' +
+      '<div class="scroll-area"><div id="profile-body">' + body +
+      '</div></div></div>';
     renderProfileCentral();
+  }
+
+  function homeBoardHTML() {
+    var start = freshState(false);
+    if (!start) return '';
+    var cells = '';
+    for (var rank = 7; rank >= 0; rank--) {
+      for (var file = 0; file < 8; file++) {
+        var sq = rank * 8 + file;
+        var piece = start.board[sq];
+        cells += '<span class="home-sq ' +
+          (((file + rank) % 2 === 0) ? 'dark' : 'light') + '">' +
+          (piece ? pieceImg(piece, 'board-img') : '') + '</span>';
+      }
+    }
+    return '<div class="home-board" aria-hidden="true">' + cells + '</div>';
+  }
+  function paintHomeBoard() {
+    var el = $('#home-board-wrap');
+    if (el) el.innerHTML = homeBoardHTML();
   }
 
   function renderHome() {
     S.screen = 'home';
     S.orientationOverride = null;
+    S._flipHandler = null;
     clearBoardTaps();
+    closeSheet();
     var session = savedSession();
-    var engineWarning = E ? '' :
-      '<div class="banner bad">Oh no — the chess board itself did not load. Please refresh the page. ' +
-      'If it keeps happening, tell whoever set up the club.</div>';
-
-    var modeCards = Object.keys(MODE_INFO).map(function (mode) {
-      var info = MODE_INFO[mode];
-      return '<button type="button" class="mode-card" data-action="choose-mode" data-mode="' + mode + '">' +
-        '<span class="mode-icon" aria-hidden="true">' + info.icon + '</span>' +
-        '<span><span class="mode-name">' + esc(info.name) + '</span>' +
-        '<span class="mode-desc">' + esc(info.desc) + '</span></span></button>';
-    }).join('');
-
+    var openCount = (S.rooms.list || []).length;
     appEl.innerHTML =
-      '<div class="hero">' +
-      '<div class="hero-piece" aria-hidden="true">♞</div>' +
-      '<h1>Family Chess Club</h1>' +
-      '<p class="tagline">Chess with the people you love — across the table or across the country.</p>' +
-      '</div>' +
-      engineWarning +
-      '<div class="card">' +
-      '<div class="field"><label for="name-input">Your name</label>' +
-      '<input class="text-input" id="name-input" type="text" autocomplete="name" maxlength="24" ' +
-      'placeholder="e.g. Grandpa" value="' + esc(S.name) + '"></div>' +
-      '<p class="muted">This is the name family will see in games. We will remember it on this device.</p>' +
-      '<div class="btn-row"><button type="button" class="big-btn btn-secondary" data-action="open-profile">My Profile — wins &amp; losses</button></div>' +
-      '</div>' +
+      '<div class="screen home">' +
+      '<div class="topbar" style="padding-left:0;padding-right:0">' +
+      '<span class="brand">Family Chess</span>' +
+      '<button type="button" class="icon-btn" data-action="toggle-sound" ' +
+      'aria-label="Sound on or off">' + icon(S.soundOn ? 'volume' : 'mute') +
+      '</button>' +
+      '<button type="button" class="icon-btn" data-action="open-settings" ' +
+      'aria-label="Board settings">' + icon('gear') + '</button></div>' +
+      '<input class="home-name" id="name-input" type="text" ' +
+      'autocomplete="name" maxlength="24" placeholder="Your name" ' +
+      'aria-label="Your name" value="' + esc(S.name) + '">' +
       (session
-        ? '<div class="rejoin-banner"><p><strong>You have a game waiting.</strong></p>' +
-          '<div class="btn-row"><button type="button" class="big-btn btn-primary" data-action="rejoin">Rejoin your game</button>' +
-          '<button type="button" class="big-btn btn-ghost" data-action="forget-session">Forget it</button></div></div>'
+        ? '<div class="rejoin-banner"><p>Game waiting</p>' +
+          '<button type="button" class="big-btn btn-primary" data-action="rejoin">Rejoin</button>' +
+          '<button type="button" class="big-btn btn-ghost" data-action="forget-session">Forget</button></div>'
         : '') +
-      // Rooms lobby (Jaylen, 2026-12-24): no more codes. Open rooms are
-      // listed right here with who is in them, and Join vs Watch are
-      // separate buttons so watching never seats you in a game.
-      // Old "Got a code?" box kept for reference:
-      // '<div class="join-box"><h2>Got a code? Type it here</h2>...</div>'
-      '<div class="rooms-box">' +
-      '<h2>Rooms</h2>' +
-      '<p class="muted">Games family has open right now. <strong>Join game</strong> takes a seat. ' +
-      '<strong>Watch</strong> only watches — it never puts you in the game.</p>' +
-      '<div id="rooms-list">' + roomsListHTML() + '</div>' +
-      '<div class="btn-row"><button type="button" class="big-btn btn-ghost" data-action="refresh-rooms">Refresh rooms</button></div>' +
+      '<button type="button" class="play-cta" data-action="open-play">Play' +
+      (openCount ? '<span class="open-pill" id="open-count">' + openCount +
+        ' open</span>' : '<span class="open-pill hidden" id="open-count"></span>') +
+      '</button>' +
+      '<div class="home-board-wrap" id="home-board-wrap">' + homeBoardHTML() +
       '</div>' +
       dailyCardHTML() +
-      '<h2 class="center">Or start a new room</h2>' +
-      '<div class="mode-grid">' + modeCards + '</div>' +
-      '<p class="footer-note">Every move asks you to confirm before it counts — no accidental taps. ' +
-      'Take your time, have fun, and be kind to whoever loses.</p>';
-
+      '<div class="home-pills">' +
+      '<button type="button" class="home-pill" data-action="start-puzzle">' +
+      icon('bolt') + 'Puzzle Rush</button>' +
+      '<button type="button" class="home-pill" data-action="open-profile">' +
+      icon('book') + 'Records</button>' +
+      '</div></div>';
     var nameInput = $('#name-input');
     if (nameInput) nameInput.addEventListener('change', readNameInput);
     startRoomsPolling();
-    window.scrollTo(0, 0);
   }
 
   /* ----- Rooms lobby (2026-12-24, replaces room codes) ----- */
 
   function roomTimerWords(timerSec) {
-    if (!timerSec) return 'No timer';
-    return (timerSec / 60) + ' minutes each';
+    if (!timerSec) return 'No clock';
+    return (timerSec / 60) + ' min';
   }
 
   function roomNamesHTML(people) {
@@ -1934,52 +2056,46 @@
   }
 
   function roomsListHTML() {
-    if (S.rooms.error && !S.rooms.list) {
-      return '<p class="muted center">We could not reach the clubhouse yet. ' +
-        'It may still be waking up — tap Refresh rooms in a moment.</p>';
-    }
     if (!S.rooms.list) {
-      return '<p class="muted center">Looking for open rooms… ' +
-        '(the first look of the day can take up to a minute while the clubhouse wakes up)</p>';
+      return '<p class="muted">Looking…</p>';
     }
-    if (!S.rooms.list.length) {
-      return '<p class="muted center"><strong>No rooms open right now.</strong><br>' +
-        'Start one below and family will see it here.</p>';
-    }
+    if (!S.rooms.list.length) return '';
     return S.rooms.list.map(function (room) {
       var info = MODE_INFO[room.mode] || MODE_INFO.duel;
-      var playersLine = '<strong>Players ' + room.seatedCount + '/' + room.seatedMax + ':</strong> ' +
-        (room.players && room.players.length ? roomNamesHTML(room.players) : 'nobody yet');
-      var watchLine = room.watcherCount
-        ? '<br><strong>Watching (' + room.watcherCount + '):</strong> ' + roomNamesHTML(room.watchers)
-        : '';
-      var joinBtn = room.canJoin
-        ? '<button type="button" class="big-btn btn-primary" data-action="room-join" data-room="' +
-          esc(room.id) + '">Join game</button>'
-        : '';
-      var watchBtn = room.canWatch
-        ? '<button type="button" class="big-btn btn-secondary" data-action="room-watch" data-room="' +
-          esc(room.id) + '">Watch</button>'
-        : '';
-      var fullNote = room.canJoin ? '' :
-        '<p class="muted room-full-note">No seat open — watching only.</p>';
-      return '<div class="room-card">' +
-        '<div class="room-head"><span class="mode-icon" aria-hidden="true">' + info.icon + '</span>' +
-        '<span class="room-title"><span class="mode-name">' + esc(room.name) + '</span>' +
-        '<span class="mode-desc">' + esc(room.modeLabel) + ' · ' + esc(roomTimerWords(room.timerSec)) +
-        (room.chess960 ? ' · Chess960' : '') +
-        (room.hostName ? ' · hosted by ' + esc(room.hostName) : '') + '</span></span>' +
+      var people = room.players && room.players.length
+        ? roomNamesHTML(room.players) : 'nobody yet';
+      var watch = room.watcherCount
+        ? ' · watching: ' + roomNamesHTML(room.watchers) : '';
+      return '<div class="room-card"><div class="room-head">' +
+        '<span class="room-title"><span class="mode-name">' +
+        esc(info.name) + ' ' + room.seatedCount + '/' + room.seatedMax +
+        '</span><span class="mode-desc">' +
+        esc(roomTimerWords(room.timerSec)) +
+        (room.chess960 ? ' · 960' : '') +
+        (room.hostName ? ' · ' + esc(room.hostName) : '') +
+        '</span></span>' +
         '<span class="room-status">' + esc(room.status) + '</span></div>' +
-        '<p class="room-people">' + playersLine + watchLine + '</p>' +
-        fullNote +
-        '<div class="btn-row room-btns">' + joinBtn + watchBtn + '</div>' +
-        '</div>';
+        '<p class="room-people">' + people + watch + '</p>' +
+        '<div class="btn-row room-btns">' +
+        (room.canJoin
+          ? '<button type="button" class="big-btn btn-primary" data-action="room-join" data-room="' +
+            esc(room.id) + '">Join</button>' : '') +
+        (room.canWatch
+          ? '<button type="button" class="big-btn btn-secondary" data-action="room-watch" data-room="' +
+            esc(room.id) + '">Watch</button>' : '') +
+        '</div></div>';
     }).join('');
   }
 
   function paintRooms() {
+    var pill = $('#open-count');
+    if (pill && S.screen === 'home') {
+      var n = (S.rooms.list || []).length;
+      pill.textContent = n ? n + ' open' : '';
+      pill.classList.toggle('hidden', !n);
+    }
     var el = $('#rooms-list');
-    if (el && S.screen === 'home') el.innerHTML = roomsListHTML();
+    if (el) el.innerHTML = roomsListHTML();
   }
 
   function fetchRooms() {
@@ -2004,7 +2120,7 @@
     fetchRooms();
     if (S.rooms.timer) clearInterval(S.rooms.timer);
     S.rooms.timer = setInterval(function () {
-      if (S.screen !== 'home') {
+      if (S.screen !== 'home' && !$('#rooms-list')) {
         clearInterval(S.rooms.timer);
         S.rooms.timer = null;
         return;
@@ -2014,8 +2130,14 @@
   }
 
   function joinRoom(roomId, intent) {
+    var sheetName = $('#sheet-name');
+    if (sheetName && sheetName.value.trim()) {
+      S.name = sheetName.value.trim().slice(0, 24);
+      store('fc-name', S.name);
+    }
     var name = requireName();
     if (!name) return;
+    closeSheet();
     startOnline({
       type: 'join', code: roomId, intent: intent,
       name: name, deviceId: deviceId()
@@ -2034,105 +2156,128 @@
   }
 
   var TIMER_CHOICES = [
-    { value: 300, label: '5 minutes', sub: 'quick game' },
-    { value: 600, label: '10 minutes', sub: 'relaxed' },
-    { value: 0, label: 'No timer', sub: 'take all day' }
+    { value: 0, label: 'None' },
+    { value: 300, label: '5' },
+    { value: 600, label: '10' }
   ];
 
-  function renderOptions(mode) {
-    S.screen = 'options';
-    S.options.mode = mode;
+  var PLAY_MODES = ['computer', 'pass', 'duel', 'koth', 'tournament', 'roundrobin'];
+
+  function playSheetBody() {
     var o = S.options;
-    var info = MODE_INFO[mode];
+    var mode = o.mode;
     var isOnline = ['duel', 'koth', 'tournament', 'roundrobin'].indexOf(mode) !== -1;
+    var rooms = roomsListHTML();
     var body = '';
-
-    if (mode === 'puzzle') {
-      body = '<p>You get <strong>3 minutes</strong>. Each puzzle is a position where White — that is you — ' +
-        'can force checkmate in 1, 2, or 3 moves, or win material with a tactic like a fork or a pin. ' +
-        'Opening, middlegame, and endgame puzzles are all mixed in.</p>' +
-        '<p>Find the winning move, tap <strong>Confirm Move</strong> (or double-tap the board), and the next puzzle appears. ' +
-        'Wrong guesses cost you time, not points. Stuck? The Hint button helps.</p>' +
-        '<p>Prefer one a day? The <strong>Daily Puzzle</strong> is on the home screen — timed, first try counts, fastest family member wins the day.</p>' +
-        '<div class="btn-row"><button type="button" class="big-btn btn-primary" data-action="start-puzzle">Start Puzzle Rush</button></div>';
-    } else {
-      if (mode === 'computer') {
-        body += toggleGroupHTML('How strong should the computer be?', 'difficulty', [
-          { value: 'easy', label: 'Easy', sub: 'still learning' },
-          { value: 'medium', label: 'Medium', sub: 'a fair fight' },
-          { value: 'hard', label: 'Hard', sub: 'bring your best' }
-        ], o.difficulty);
-        body += toggleGroupHTML('Which color do you want?', 'color', [
-          { value: 'white', label: 'White', sub: 'you move first' },
-          { value: 'black', label: 'Black', sub: 'computer starts' },
-          { value: 'random', label: 'Surprise me', sub: 'coin flip' }
-        ], o.color);
-      }
-      if (mode === 'duel') {
-        body += toggleGroupHTML('Which color do you want?', 'color', [
-          { value: 'white', label: 'White', sub: 'you move first' },
-          { value: 'black', label: 'Black', sub: 'they start' },
-          { value: 'random', label: 'Surprise me', sub: 'coin flip' }
-        ], o.color);
-        body += toggleGroupHTML('Clocks — want to even things up?', 'handicap', [
-          { value: 'none', label: 'Fair clocks', sub: 'same time each' },
-          { value: 'hostLess', label: 'Give them more time', sub: 'you get less' },
-          { value: 'guestLess', label: 'Give me more time', sub: 'they get less' }
-        ], o.handicap);
-        body += '<label class="check-row"><input type="checkbox" id="opt-chess960"' +
-          (o.chess960 ? ' checked' : '') + '> <span>Chess960 — the back-row pieces start shuffled. ' +
-          'A fun twist once normal chess feels easy.</span></label>';
-      }
-      if (mode === 'pass') {
-        body += '<div class="field"><label for="pass-white">White player name</label>' +
-          '<input class="text-input" id="pass-white" type="text" maxlength="24" placeholder="White" value="' + esc(o.passWhite) + '"></div>' +
-          '<div class="field"><label for="pass-black">Black player name</label>' +
-          '<input class="text-input" id="pass-black" type="text" maxlength="24" placeholder="Black" value="' + esc(o.passBlack) + '"></div>' +
-          '<label class="check-row"><input type="checkbox" id="opt-flip-pass"' +
-          (o.flipPass ? ' checked' : '') + '> <span>Flip the board each turn, so it always faces the player who is moving.</span></label>';
-      }
-      body += toggleGroupHTML('Timer — how long does each player get for the whole game?', 'timerSec', TIMER_CHOICES, o.timerSec);
-
-      if (mode === 'tournament') {
-        body += '<p class="muted">Your room will show on the home screen for family to join. The game starts when 4 players have joined ' +
-          'and you tap Start. Losers can watch the final.</p>';
-      } else if (mode === 'roundrobin') {
-        body += '<p class="muted">Your room will show on the home screen for family to join. Best with 3–6 players. ' +
-          'When everyone is in, tap Start. Win = 1 point, draw = half a point.</p>';
-      } else if (mode === 'koth') {
-        body += '<p class="muted">Your room will show on the home screen for family to join. The first two players start right away; ' +
-          'everyone else lines up and watches. Winner stays on!</p>';
-      } else if (mode === 'duel') {
-        body += '<p class="muted">Your room will show on the home screen — your opponent taps Join game. ' +
-          'The game starts as soon as they join.</p>';
-      }
-
-      var startLabel = isOnline ? 'Make my room'
-        : (mode === 'computer' ? 'Start game' : 'Start — White to move');
-      body += '<div class="btn-row">' +
-        '<button type="button" class="big-btn btn-secondary" data-action="go-home">Back</button>' +
-        '<button type="button" class="big-btn btn-primary" data-action="start-from-options">' + startLabel + '</button>' +
-        '</div>';
+    if (!S.name) {
+      body += '<div class="field"><label for="sheet-name">Your name</label>' +
+        '<input class="text-input" id="sheet-name" type="text" ' +
+        'autocomplete="name" maxlength="24" placeholder="Your name"></div>';
     }
+    if (rooms) {
+      body += '<div class="sheet-label">Open rooms</div>' +
+        '<div id="rooms-list">' + rooms + '</div>';
+    } else {
+      body += '<div id="rooms-list"></div>';
+    }
+    body += '<div class="sheet-label">New game</div><div class="mode-grid">' +
+      PLAY_MODES.map(function (m) {
+        var info = MODE_INFO[m];
+        return '<button type="button" class="mode-card' +
+          (m === mode ? ' chosen' : '') + '" data-play-mode="' + m + '">' +
+          '<span class="mode-name">' + esc(info.name) + '</span>' +
+          '<span class="mode-desc">' + esc(info.desc) + '</span></button>';
+      }).join('') + '</div>';
 
-    appEl.innerHTML = topBarHTML() +
-      '<div class="card"><h1>' + esc(info.name) + '</h1>' +
-      '<p class="muted">' + esc(info.desc) + '</p>' + body + '</div>';
+    if (mode === 'computer') {
+      body += toggleGroupHTML('Level', 'difficulty', [
+        { value: 'gentle', label: 'Gentle' },
+        { value: 'easy', label: 'Casual' },
+        { value: 'medium', label: 'Club' },
+        { value: 'hard', label: 'Strong' }
+      ], o.difficulty);
+      body += toggleGroupHTML('Play as', 'color', [
+        { value: 'white', label: 'White' },
+        { value: 'random', label: 'Random' },
+        { value: 'black', label: 'Black' }
+      ], o.color);
+    }
+    if (mode === 'duel') {
+      body += toggleGroupHTML('You play', 'color', [
+        { value: 'white', label: 'White' },
+        { value: 'random', label: 'Random' },
+        { value: 'black', label: 'Black' }
+      ], o.color);
+      body += toggleGroupHTML('Clock handicap', 'handicap', [
+        { value: 'none', label: 'Fair' },
+        { value: 'hostLess', label: 'Them +' },
+        { value: 'guestLess', label: 'Me +' }
+      ], o.handicap);
+    }
+    if (mode === 'pass') {
+      body += '<div class="field"><label for="pass-black">Guest (Black)</label>' +
+        '<input class="text-input" id="pass-black" type="text" maxlength="24" ' +
+        'placeholder="Guest" value="' + esc(o.passBlack) + '"></div>' +
+        '<input type="hidden" id="pass-white" value="' + esc(o.passWhite) + '">';
+    }
+    body += toggleGroupHTML('Clock', 'timerSec', TIMER_CHOICES, o.timerSec);
+    body += '<label class="check-row"><input type="checkbox" id="opt-chess960"' +
+      (o.chess960 ? ' checked' : '') + '> Chess960</label>';
+    if (mode === 'pass') {
+      body += '<label class="check-row"><input type="checkbox" id="opt-flip-pass"' +
+        (o.flipPass ? ' checked' : '') + '> Flip each turn</label>';
+    }
+    body += '<div class="btn-row"><button type="button" ' +
+      'class="big-btn btn-primary btn-block" data-action="start-from-options">' +
+      (isOnline ? 'Create room' : 'Start') + '</button></div>' +
+      '<div class="btn-row"><button type="button" class="big-btn btn-ghost btn-block" ' +
+      'data-action="choose-mode" data-mode="howto">How to play</button></div>';
+    return body;
+  }
 
-    $$('[data-opt-group]').forEach(function (btn) {
+  function openPlaySheet(mode) {
+    if (mode && PLAY_MODES.indexOf(mode) !== -1) S.options.mode = mode;
+    if (PLAY_MODES.indexOf(S.options.mode) === -1) S.options.mode = 'computer';
+    readNameInput();
+    openSheet('Play', playSheetBody(), bindPlaySheet);
+    fetchRooms();
+  }
+
+  function bindPlaySheet() {
+    $$('[data-play-mode]', overlayRoot).forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        savePassNames();
+        var sheetName = $('#sheet-name');
+        if (sheetName && sheetName.value.trim()) {
+          S.name = sheetName.value.trim().slice(0, 24);
+          store('fc-name', S.name);
+        }
+        S.options.mode = btn.dataset.playMode;
+        openPlaySheet();
+      });
+    });
+    $$('[data-opt-group]', overlayRoot).forEach(function (btn) {
       btn.addEventListener('click', function () {
         savePassNames();
         var group = btn.dataset.optGroup;
-        var value = btn.dataset.optValue;
-        S.options[group] = group === 'timerSec' ? parseInt(value, 10) : value;
-        renderOptions(mode);
+        S.options[group] = group === 'timerSec'
+          ? parseInt(btn.dataset.optValue, 10) : btn.dataset.optValue;
+        openPlaySheet();
       });
     });
     var c960 = $('#opt-chess960');
-    if (c960) c960.addEventListener('change', function () { S.options.chess960 = c960.checked; });
+    if (c960) c960.addEventListener('change', function () {
+      S.options.chess960 = c960.checked;
+    });
     var flip = $('#opt-flip-pass');
-    if (flip) flip.addEventListener('change', function () { S.options.flipPass = flip.checked; });
-    window.scrollTo(0, 0);
+    if (flip) flip.addEventListener('change', function () {
+      S.options.flipPass = flip.checked;
+    });
+  }
+
+  // Old options screen is now the Play sheet (v2 combined menu).
+  function renderOptions(mode) {
+    openPlaySheet(mode);
   }
 
   function savePassNames() {
@@ -2209,8 +2354,8 @@
         '<div class="piece-text"><h3>' + esc(p.title) + '</h3><p>' + esc(p.text) + '</p></div></div>';
     }).join('');
 
-    appEl.innerHTML = topBarHTML() +
-      '<div class="howto">' +
+    appEl.innerHTML = '<div class="screen wide">' + topBarHTML('How to play') +
+      '<div class="scroll-area howto">' +
       '<div class="card"><h1>How to Play</h1>' +
       '<p>Chess is a game for two players. <strong>White always moves first.</strong> ' +
       'On your turn, move one of your pieces. If you land on an opponent piece, you capture it — it leaves the board.</p>' +
@@ -2274,9 +2419,8 @@
       '<p>The <strong>◀ Prev</strong> and <strong>Next ▶</strong> buttons under the board step through the game so far, ' +
       'even while it is still going. Tap <strong>● Live</strong> to jump back to the real position. ' +
       'On a keyboard, the ← and → arrow keys work too.</p>' +
-      '<div class="btn-row"><button type="button" class="big-btn btn-primary" data-action="go-home">Back to the clubhouse</button></div>' +
-      '</div></div>';
-    window.scrollTo(0, 0);
+      '<div class="btn-row"><button type="button" class="big-btn btn-primary" data-action="go-home">Home</button></div>' +
+      '</div></div></div>';
   }
 
   /* ----------------------------------------------------------
@@ -2497,12 +2641,18 @@
   }
 
   function createOnlineGame() {
+    var sheetName = $('#sheet-name');
+    if (sheetName && sheetName.value.trim()) {
+      S.name = sheetName.value.trim().slice(0, 24);
+      store('fc-name', S.name);
+    }
     var name = S.name || readNameInput();
     if (!name) {
-      renderHome();
-      toast('First, type your name at the top — so family knows who they are playing.');
+      toast('Add your name first.');
+      if (sheetName) sheetName.focus();
       return;
     }
+    closeSheet();
     var o = S.options;
     startOnline({
       type: 'create',
@@ -2512,7 +2662,7 @@
       options: {
         timerSec: o.timerSec,
         color: o.mode === 'duel' ? o.color : 'random',
-        chess960: o.mode === 'duel' ? !!o.chess960 : false,
+        chess960: !!o.chess960,
         handicap: o.mode === 'duel' ? o.handicap : 'none'
       }
     });
@@ -2723,16 +2873,16 @@
   /* ----- Online screens ----- */
 
   function renderConnecting(message) {
-    appEl.innerHTML = topBarHTML() +
-      '<div class="card center"><div class="spinner" style="margin:10px auto" aria-hidden="true"></div>' +
-      '<h2>' + esc(message) + '</h2>' +
-      '<p class="muted">One moment…</p></div>';
+    appEl.innerHTML = '<div class="screen">' + topBarHTML('') +
+      '<div class="scroll-area center" style="display:flex;flex-direction:column;justify-content:center">' +
+      '<div class="spinner" aria-hidden="true"></div>' +
+      '<h2>' + esc(message) + '</h2></div></div>';
   }
 
   function reconnectBannerHTML() {
     var o = S.online;
     if (o.joined && o.wantConnected && (!o.ws || o.ws.readyState !== 1)) {
-      return '<div class="banner warn" role="status">Reconnecting… your seat is saved, hang tight.</div>';
+      return '<div class="banner warn" role="status">Reconnecting…</div>';
     }
     return '';
   }
@@ -2756,14 +2906,14 @@
 
     var mePlayer = playerById(state, S.online.playerId);
     if (mePlayer && mePlayer.spectator && state.phase === 'playing' && state.mode !== 'duel') {
-      renderSpectate(state, 'You are watching this game — you are not in it. Pull up a chair!');
+      renderSpectate(state, 'Watching');
       return;
     }
     if (state.mode === 'duel' && mePlayer && mePlayer.spectator) {
       var doneGames = (state.games || []).filter(function (g) { return g.status === 'finished'; });
       renderSpectate(state, doneGames.length && state.phase === 'finished'
-        ? resultHeadline(state, doneGames[doneGames.length - 1]) + '. You are watching — if they rematch, the new game appears here.'
-        : 'You are watching this game — pull up a chair!');
+        ? resultHeadline(state, doneGames[doneGames.length - 1])
+        : 'Watching');
       return;
     }
 
@@ -2797,50 +2947,45 @@
     var waitingText;
     if (state.mode === 'duel') {
       waitingText = count < 2
-        ? 'Your room is on the home screen. The game starts the moment your opponent taps Join game. Family can tap Watch just to watch.'
+        ? 'Waiting for your opponent to Join…'
         : 'Your opponent is here — starting…';
     } else if (state.mode === 'koth') {
       waitingText = count < 2
-        ? 'Your room is on the home screen. The first two players start; everyone else lines up.'
+        ? 'Waiting for a second player…'
         : 'Starting… winner stays on!';
     } else if (state.mode === 'tournament') {
       waitingText = count < 3
-        ? 'Your room is on the home screen. Best with 4 players — ' + count + ' of 4 are here. (3 works too: one player gets a bye to the final.)'
-        : count + ' players in. ' + (isHost ? 'Tap Start when everyone has arrived.' : 'Waiting for the host to start…');
+        ? count + ' of 4 here'
+        : count + ' in' + (isHost ? '' : ' · waiting for host');
     } else {
       waitingText = count < 3
-        ? 'Your room is on the home screen. Best with 3–6 players.'
-        : count + ' players in. ' + (isHost ? 'Tap Start when everyone has arrived.' : 'Waiting for the host to start…');
+        ? count + ' here · 3–6 play'
+        : count + ' in' + (isHost ? '' : ' · waiting for host');
     }
 
     var startButton = '';
     if (isHost && (state.mode === 'tournament' || state.mode === 'roundrobin')) {
       var canStart = count >= 3;
       startButton = '<button type="button" class="big-btn btn-primary btn-block" data-action="start-online"' +
-        (canStart ? '' : ' disabled') + '>Start the ' +
-        (state.mode === 'tournament' ? 'tournament' : 'league') + '</button>' +
-        (canStart ? '' : '<p class="muted center">The Start button wakes up when enough players have joined.</p>');
+        (canStart ? '' : ' disabled') + '>Start</button>' +
+        (canStart ? '' : '');
     }
 
-    appEl.innerHTML = topBarHTML() + reconnectBannerHTML() +
-      '<div class="card">' +
-      '<h1 class="center">' + esc(info.name) + '</h1>' +
-      '<p class="center muted">' + esc(timerSummary(state)) +
-      (state.options && state.options.chess960 ? ' · Chess960 (shuffled back row)' : '') + '</p>' +
-      // Old big-code display + Copy code button removed 2026-12-24 (rooms).
-      '<p class="center"><strong>Your room:</strong></p>' +
+    appEl.innerHTML = '<div class="screen">' +
+      topBarHTML(info.name + ' · ' + timerSummary(state) +
+        (state.options && state.options.chess960 ? ' · 960' : '')) +
+      reconnectBannerHTML() +
+      '<div class="scroll-area">' +
       '<div class="room-big">' + esc(state.name || info.name) + '</div>' +
-      '<p class="center muted">Family sees this room on the home screen — no code needed.</p>' +
-      (iAmWatching ? '<p class="center"><strong>You are watching</strong> — you are not in this game.</p>' : '') +
-      '<div class="btn-row">' +
-      '<button type="button" class="big-btn btn-primary" data-action="share-room">Share with family</button>' +
-      '</div>' +
-      '<p class="center" style="margin-top:16px">' + esc(waitingText) + '</p>' +
-      '<h3>Who is here (' + totalHere + ')</h3>' + playersListHTML(state) +
+      (iAmWatching ? '<p class="center muted">Watching</p>' : '') +
+      '<p class="center muted">' + esc(waitingText) + '</p>' +
+      '<div class="sheet-label">Here (' + totalHere + ')</div>' +
+      playersListHTML(state) +
       startButton +
-      '<div class="btn-row"><button type="button" class="big-btn btn-ghost" data-action="leave-online">Leave this game</button></div>' +
-      '</div>';
-    window.scrollTo(0, 0);
+      '<div class="btn-row">' +
+      '<button type="button" class="big-btn btn-primary" data-action="share-room">Share</button>' +
+      '<button type="button" class="big-btn btn-ghost" data-action="leave-online">Leave</button>' +
+      '</div></div></div>';
   }
 
   function copyText(text, doneMessage) {
@@ -3041,30 +3186,22 @@
       }
       notices += '</div>';
     }
+    var noticeHTML = '';
     if (!finished && game.drawOfferBy && game.drawOfferBy !== me) {
-      notices += '<div class="banner info"><strong>' + esc(oppName) + ' offers a draw</strong> (a tie).' +
-        '<div class="btn-row">' +
-        '<button type="button" class="big-btn btn-primary" data-action="draw-accept" data-game="' + esc(game.id) + '">Accept draw</button>' +
-        '<button type="button" class="big-btn btn-secondary" data-action="draw-decline" data-game="' + esc(game.id) + '">Keep playing</button>' +
-        '</div></div>';
-    } else if (!finished && game.drawOfferBy === me) {
-      notices += '<div class="banner info">Draw offer sent — waiting for ' + esc(oppName) + ' to answer.</div>';
-    }
-
-    // "+2 minutes" request (online only — the other person decides).
-    if (!finished && game.timeRequestBy && game.timeRequestBy !== me) {
-      notices += '<div class="banner info"><strong>' + esc(oppName) +
-        ' asks for +2 minutes</strong> on their clock.' +
-        '<div class="btn-row">' +
-        '<button type="button" class="big-btn btn-primary" data-action="time-accept" data-game="' + esc(game.id) + '">Give +2 minutes</button>' +
-        '<button type="button" class="big-btn btn-secondary" data-action="time-decline" data-game="' + esc(game.id) + '">Decline</button>' +
-        '</div></div>';
+      noticeHTML = '<div class="ask-row"><span class="ask-text">' +
+        esc(oppName) + ' offers a draw</span>' +
+        '<button type="button" class="big-btn ask-accept" data-action="draw-accept" data-game="' + esc(game.id) + '">Accept</button>' +
+        '<button type="button" class="big-btn btn-secondary" data-action="draw-decline" data-game="' + esc(game.id) + '">Decline</button></div>';
+    } else if (!finished && game.timeRequestBy && game.timeRequestBy !== me) {
+      // Ask +2:00 — on accept BOTH clocks gain (Jaylen, 2026-12-26).
+      noticeHTML = '<div class="ask-row"><span class="ask-text">Add 2:00 to both clocks?</span>' +
+        '<button type="button" class="big-btn ask-accept" data-action="time-accept" data-game="' + esc(game.id) + '">Accept</button>' +
+        '<button type="button" class="big-btn btn-secondary" data-action="time-decline" data-game="' + esc(game.id) + '">Decline</button></div>';
     } else if (!finished && game.timeRequestBy === me) {
-      notices += '<div class="banner info">You asked for +2 minutes — ' +
-        esc(oppName) + ' is deciding…' +
-        '<div class="btn-row">' +
-        '<button type="button" class="big-btn btn-secondary" data-action="time-cancel" data-game="' + esc(game.id) + '">Cancel request</button>' +
-        '</div></div>';
+      noticeHTML = '<div class="ask-row"><span class="ask-text">+2:00 asked</span>' +
+        '<button type="button" class="big-btn btn-secondary" data-action="time-cancel" data-game="' + esc(game.id) + '">Cancel</button></div>';
+    } else if (!finished && game.drawOfferBy === me) {
+      noticeHTML = '<div class="confirm-hint">Draw offered</div>';
     }
     // Toast once when a time request is answered (server stamps each
     // outcome with a sequence number). First sight of a game just marks
@@ -3077,14 +3214,9 @@
         S.online._timeNoticeSeen = { gameId: game.id, seq: game.timeNotice.seq };
         var reqName = game.timeNotice.requesterId === me ? myName : oppName;
         if (game.timeNotice.kind === 'accepted') {
-          toast('2 minutes added to ' + reqName + "'s clock.");
+          toast('+2:00 to both clocks.');
         } else if (game.timeNotice.kind === 'declined') {
-          toast(game.timeNotice.requesterId === me
-            ? oppName + ' declined the +2 minutes.'
-            : 'You declined the +2 minutes.');
-        } else if (game.timeNotice.kind === 'cancelled' &&
-                   game.timeNotice.requesterId !== me) {
-          toast(oppName + ' cancelled their +2 minutes request.');
+          toast('Declined.');
         }
       }
     }
@@ -3100,30 +3232,47 @@
     }
 
     var sidePanel =
-      '<div class="panel-card"><h3>Game</h3>' +
-      '<p class="muted">' + esc(state.name || 'Family Chess') + ' · ' + esc(timerSummary(state)) +
-      (game.chess960 ? ' · Chess960' : '') + '</p>' +
-      settingsRowHTML() +
-      (finished
-        ? '<div class="btn-row"><button type="button" class="big-btn btn-primary" ' +
-          'data-action="replay-current" data-game="' + esc(game.id) + '">▶ Watch replay</button></div>'
-        :
-        '<div class="btn-row">' +
-        '<button type="button" class="big-btn btn-secondary" data-action="draw-offer" data-game="' + esc(game.id) + '">Offer draw</button>' +
-        (state.options && state.options.timerSec && game.clocksMs && game.clocksMs[myColor] != null
-          ? '<button type="button" class="big-btn btn-secondary" data-action="time-request" data-game="' + esc(game.id) + '"' +
-            (game.timeRequestBy ? ' disabled' : '') + '>+2 minutes</button>'
-          : '') +
-        '<button type="button" class="big-btn btn-danger" data-action="resign-online" data-game="' + esc(game.id) + '">Resign</button>' +
-        '</div>') +
-      '<div class="btn-row"><button type="button" class="big-btn btn-ghost" data-action="leave-online">Leave game</button></div>' +
-      '</div>' +
       '<div class="panel-card"><h3>Moves</h3>' + moveListHTML(game.moves) + '</div>' +
-      modePanelHTML(state);
-
-    appEl.innerHTML = topBarHTML() + notices +
-      (finished ? resultBannerHTML(state, game) : '') +
-      gameSkeletonHTML(banner, sidePanel);
+      modePanelHTML(state) +
+      '<div class="panel-card"><h3>Players</h3>' + playersListHTML(state) +
+      '<div class="btn-row"><button type="button" class="big-btn btn-ghost" data-action="share-room">Share</button>' +
+      '<button type="button" class="big-btn btn-ghost" data-action="leave-online">Leave</button></div></div>';
+    var hasClock = state.options && state.options.timerSec &&
+      game.clocksMs && game.clocksMs[myColor] != null;
+    var controlsHTML = finished
+      ? '<div class="ctl-row">' +
+        (state.mode === 'duel'
+          ? ctlBtn('rematch', 'play', 'Rematch') : '') +
+        ctlBtn('replay-current', 'eye', 'Replay',
+          { attrs: 'data-game="' + esc(game.id) + '"' }) +
+        ctlBtn('open-table', 'table', 'Table') +
+        ctlBtn('leave-online', 'back', 'Home') + '</div>'
+      : '<div class="ctl-row">' +
+        ctlBtn('flip-board', 'flip', 'Flip') +
+        (hasClock
+          ? ctlBtn('time-request', 'clock', 'Ask +2:00',
+              { attrs: 'data-game="' + esc(game.id) + '"',
+                disabled: !!game.timeRequestBy }) : '') +
+        ctlBtn('draw-offer', 'draw', 'Draw',
+          { attrs: 'data-game="' + esc(game.id) + '"',
+            disabled: !!game.drawOfferBy }) +
+        ctlBtn('open-table', 'table', 'Table') +
+        ctlBtn('resign-online', 'flag', 'Resign',
+          { cls: 'danger', attrs: 'data-game="' + esc(game.id) + '"' }) +
+        '</div>';
+    var watchers = (state.players || []).filter(function (pl) {
+      return pl.spectator;
+    }).length;
+    var statusText = finished ? resultHeadline(state, game)
+      : waiting ? 'Starting soon…'
+      : myTurn ? 'Your move' : esc(oppName) + ' to move';
+    appEl.innerHTML = '<div class="screen">' +
+      topBarHTML(statusText, {
+        extra: watchers
+          ? '<span class="icon-btn" aria-label="' + watchers + ' watching">' +
+            icon('eye') + '</span>' : ''
+      }) + notices +
+      gameSkeletonHTML(banner, sidePanel) + '</div>';
 
     var orientation = S.orientationOverride || myColor;
     var topColor = orientation === 'w' ? 'b' : 'w';
@@ -3168,6 +3317,8 @@
         sans: game.moves || [],
         startFen: game.startFen || null
       },
+      controlsHTML: controlsHTML,
+      noticeHTML: noticeHTML,
       contextKey: 'online:' + game.id + ':' + game.fen,
       onConfirm: function (move) {
         onlineSend({
@@ -3181,6 +3332,7 @@
       S.orientationOverride = (S.orientationOverride || myColor) === 'w' ? 'b' : 'w';
       renderOnline();
     });
+    paintLastMove(game.moves);
     scrollMoveList();
     updateOnlineClocks();
   }
@@ -3222,16 +3374,16 @@
     var sidePanel =
       (selected ? '<div class="panel-card"><h3>Moves</h3>' + moveListHTML(selected.moves) + '</div>' : '') +
       modePanelHTML(state) +
-      '<div class="panel-card"><h3>Who is here</h3>' + playersListHTML(state) +
-      '<p class="muted">' + esc(state.name || 'Family Chess') + ' · ' + esc(timerSummary(state)) + '</p>' +
-      settingsRowHTML() +
-      '<div class="btn-row"><button type="button" class="big-btn btn-ghost" data-action="leave-online">Leave game</button></div>' +
-      '</div>';
-
-    appEl.innerHTML = topBarHTML() + reconnectBannerHTML() +
-      (note ? '<div class="banner info">' + esc(note) + '</div>' : '') +
+      '<div class="panel-card"><h3>Players</h3>' + playersListHTML(state) +
+      '<div class="btn-row"><button type="button" class="big-btn btn-ghost" data-action="leave-online">Leave</button></div></div>';
+    var controlsHTML = '<div class="ctl-row">' +
+      ctlBtn('flip-board', 'flip', 'Flip') +
+      ctlBtn('open-table', 'table', 'Table') +
+      ctlBtn('leave-online', 'back', 'Home') + '</div>';
+    appEl.innerHTML = '<div class="screen">' +
+      topBarHTML(note || 'Watching') + reconnectBannerHTML() +
       (state.message ? '<div class="banner info">' + esc(state.message) + '</div>' : '') +
-      tabs + gameSkeletonHTML(banner, sidePanel);
+      tabs + gameSkeletonHTML(banner, sidePanel) + '</div>';
 
     if (selected) {
       var position = parseFEN(selected.fen) || freshState(selected.chess960);
@@ -3260,9 +3412,11 @@
           sans: selected.moves || [],
           startFen: selected.startFen || null
         },
+        controlsHTML: controlsHTML,
         contextKey: 'spectate:' + selected.id + ':' + selected.fen,
         onConfirm: function () { /* watching only */ }
       });
+      paintLastMove(selected.moves);
     } else {
       $('#board-slot').innerHTML =
         '<div class="card center"><p>The next game will appear here in a moment.</p></div>';
@@ -3303,18 +3457,18 @@
       ? '<button type="button" class="big-btn btn-secondary" disabled>Waiting for the others to agree…</button>'
       : '<button type="button" class="big-btn btn-primary" data-action="rematch">Play again</button>';
 
-    appEl.innerHTML = topBarHTML() + reconnectBannerHTML() +
+    appEl.innerHTML = '<div class="screen">' + topBarHTML('') +
+      reconnectBannerHTML() +
       '<div class="result-banner" role="status">' +
       '<div class="result-big">' + esc(headline) + '</div>' +
       (sub ? '<div class="result-sub">' + esc(sub) + '</div>' : '') +
       '<div class="btn-row" style="justify-content:center">' + rematchBtn +
-      '<button type="button" class="big-btn btn-secondary" data-action="leave-online">Back to Home</button>' +
+      '<button type="button" class="big-btn btn-secondary" data-action="leave-online">Home</button>' +
       '</div></div>' +
-      '<div style="max-width:680px;margin:0 auto">' +
+      '<div class="scroll-area">' +
       modePanelHTML(state) +
-      '<div class="panel-card"><h3>Who played</h3>' + playersListHTML(state) + '</div>' +
-      '</div>';
-    window.scrollTo(0, 0);
+      '<div class="panel-card"><h3>Players</h3>' + playersListHTML(state) + '</div>' +
+      '</div></div>';
   }
 
   /* ----------------------------------------------------------
@@ -3329,7 +3483,8 @@
     var o = S.options;
     var local = {
       kind: kind,
-      state: freshState(false),
+      chess960: !!o.chess960,
+      state: freshState(o.chess960),
       names: { w: 'White', b: 'Black' },
       playerColor: 'w',
       difficulty: o.difficulty,
@@ -3352,13 +3507,14 @@
     if (kind === 'computer') {
       var color = o.color === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : (o.color === 'black' ? 'b' : 'w');
       local.playerColor = color;
-      var difficultyWord = o.difficulty.charAt(0).toUpperCase() + o.difficulty.slice(1);
       local.names[color] = S.name || 'You';
-      local.names[color === 'w' ? 'b' : 'w'] = 'Computer (' + difficultyWord + ')';
+      local.names[color === 'w' ? 'b' : 'w'] = 'Computer';
     } else {
-      local.names.w = o.passWhite || 'White';
-      local.names.b = o.passBlack || 'Black';
+      local.names.w = S.name || o.passWhite || 'White';
+      local.names.b = o.passBlack || 'Guest';
     }
+    local.startFen = (E && E.toFEN) ? E.toFEN(local.state) : null;
+    closeSheet();
     S.local = local;
     S.screen = 'local';
     S.orientationOverride = null;
@@ -3533,40 +3689,21 @@
       turnAlert();
     }
 
-    var notices = '';
-    if (local.message) notices += '<div class="banner info">' + esc(local.message) + '</div>';
+    var noticeHTML = '';
     if (!local.over && local.kind === 'pass' && local.drawOfferBy) {
-      var otherColor = local.drawOfferBy === 'w' ? 'b' : 'w';
-      notices += '<div class="banner info"><strong>' + esc(local.names[local.drawOfferBy]) +
-        ' offers a draw</strong> (a tie). ' + esc(local.names[otherColor]) + ', what do you say?' +
-        '<div class="btn-row">' +
-        '<button type="button" class="big-btn btn-primary" data-action="local-draw-accept">Accept draw</button>' +
-        '<button type="button" class="big-btn btn-secondary" data-action="local-draw-decline">Keep playing</button>' +
-        '</div></div>';
-    }
-    if (!local.over && local.kind === 'pass' && local.timeRequestBy) {
-      var timeOther = local.timeRequestBy === 'w' ? 'b' : 'w';
-      notices += '<div class="banner info"><strong>' + esc(local.names[local.timeRequestBy]) +
-        ' asks for +2 minutes</strong> on their clock. ' + esc(local.names[timeOther]) +
-        ', what do you say?' +
-        '<div class="btn-row">' +
-        '<button type="button" class="big-btn btn-primary" data-action="local-time-accept">Give +2 minutes</button>' +
-        '<button type="button" class="big-btn btn-secondary" data-action="local-time-decline">Decline</button>' +
-        '</div></div>';
+      noticeHTML = '<div class="ask-row"><span class="ask-text">' +
+        esc(local.names[local.drawOfferBy]) + ' offers a draw</span>' +
+        '<button type="button" class="big-btn ask-accept" data-action="local-draw-accept">Accept</button>' +
+        '<button type="button" class="big-btn btn-secondary" data-action="local-draw-decline">Decline</button></div>';
+    } else if (!local.over && local.kind === 'pass' && local.timeRequestBy) {
+      noticeHTML = '<div class="ask-row"><span class="ask-text">Add 2:00 to both clocks?</span>' +
+        '<button type="button" class="big-btn ask-accept" data-action="local-time-accept">Accept</button>' +
+        '<button type="button" class="big-btn btn-secondary" data-action="local-time-decline">Decline</button></div>';
     }
 
-    var resultBanner = '';
-    if (local.over) {
-      resultBanner = '<div class="result-banner" role="status">' +
-        '<div class="result-big">' + esc(local.headline) + '</div>' +
-        '<div class="btn-row" style="justify-content:center">' +
-        '<button type="button" class="big-btn btn-primary" data-action="local-play-again">Play again</button>' +
-        (local.kind === 'computer'
-          ? '<button type="button" class="big-btn btn-secondary" data-action="local-rematch-swap">Rematch — swap colors</button>'
-          : '') +
-        '<button type="button" class="big-btn btn-secondary" data-action="go-home">Back to Home</button>' +
-        '</div></div>';
-    }
+    var resultBanner = local.over
+      ? '<div class="result-banner" role="status"><div class="result-big">' +
+        esc(local.headline) + '</div></div>' : '';
 
     var cap = capturedInfo(state);
     function barFor(color, clockId) {
@@ -3579,32 +3716,36 @@
         capturedRowHTML(list, color === 'w' ? 'b' : 'w', diff));
     }
 
-    var extraSettings = local.kind === 'pass'
-      ? '<label class="check-row"><input type="checkbox" id="flip-pass-toggle"' +
-        (local.flipPass ? ' checked' : '') + '> Flip board each turn</label>'
-      : '';
-
-    var sidePanel =
-      '<div class="panel-card"><h3>Game</h3>' +
-      '<p class="muted">' + (local.kind === 'computer'
-        ? 'Playing the computer · ' + esc(local.difficulty)
-        : 'Pass &amp; play on this device') +
-      ' · ' + (local.timerSec ? (local.timerSec / 60) + ' minutes each' : 'No timer') + '</p>' +
-      settingsRowHTML(extraSettings) +
-      (local.over ? '' :
-        '<div class="btn-row">' +
-        '<button type="button" class="big-btn btn-secondary" data-action="local-draw-offer">Offer draw</button>' +
+    var sidePanel = '<div class="panel-card"><h3>Moves</h3>' +
+      moveListHTML(local.moves) + '</div>' +
+      (local.kind === 'pass'
+        ? '<label class="check-row"><input type="checkbox" id="flip-pass-toggle"' +
+          (local.flipPass ? ' checked' : '') + '> Flip each turn</label>' : '');
+    var controlsHTML = local.over
+      ? '<div class="ctl-row">' +
+        ctlBtn('local-play-again', 'play', 'Rematch') +
+        (local.kind === 'computer'
+          ? ctlBtn('local-rematch-swap', 'flip', 'Swap') : '') +
+        ctlBtn('open-table', 'table', 'Moves') +
+        ctlBtn('go-home', 'back', 'Home') + '</div>'
+      : '<div class="ctl-row">' +
+        ctlBtn('flip-board', 'flip', 'Flip') +
         (local.timerSec
-          ? '<button type="button" class="big-btn btn-secondary" data-action="local-time-request"' +
-            (local.timeRequestBy ? ' disabled' : '') + '>+2 minutes</button>'
-          : '') +
-        '<button type="button" class="big-btn btn-danger" data-action="local-resign">Resign</button>' +
-        '</div>') +
-      '</div>' +
-      '<div class="panel-card"><h3>Moves</h3>' + moveListHTML(local.moves) + '</div>';
-
-    appEl.innerHTML = topBarHTML() + notices + resultBanner +
-      gameSkeletonHTML(banner, sidePanel);
+          ? ctlBtn('local-time-request', 'clock', 'Ask +2:00',
+              { disabled: !!local.timeRequestBy }) : '') +
+        ctlBtn('local-draw-offer', 'draw', 'Draw') +
+        ctlBtn('open-table', 'table', 'Moves') +
+        ctlBtn('local-resign', 'flag', 'Resign', { cls: 'danger' }) +
+        '</div>';
+    var statusText = local.over ? ''
+      : local.thinking ? 'Thinking…'
+      : local.message ? local.message
+      : local.kind === 'computer'
+        ? (state.turn === local.playerColor ? 'Your move' : 'Computer to move')
+        : esc(local.names[state.turn]) + ' to move';
+    appEl.innerHTML = '<div class="screen">' +
+      topBarHTML(statusText) + resultBanner +
+      gameSkeletonHTML(banner, sidePanel) + '</div>';
     $('#bar-top').innerHTML = barFor(topColor, 'clock-top');
     $('#bar-bottom').innerHTML = barFor(orientation, 'clock-bottom');
 
@@ -3644,20 +3785,16 @@
       history: {
         key: 'local:' + local.token,
         sans: local.moves,
-        startFen: null
+        startFen: local.startFen || null
       },
+      controlsHTML: controlsHTML,
+      noticeHTML: noticeHTML,
       contextKey: 'local:' + local.token + ':' + local.moves.length + ':' + state.turn,
       onConfirm: function (move) { applyLocalMove(move); }
     });
+    paintLastMove(local.moves);
     bindSettingsRow(function () {
       S.orientationOverride = orientation === 'w' ? 'b' : 'w';
-      renderLocal();
-    });
-    var flipToggle = $('#flip-pass-toggle');
-    if (flipToggle) flipToggle.addEventListener('change', function () {
-      local.flipPass = flipToggle.checked;
-      S.options.flipPass = flipToggle.checked;
-      S.orientationOverride = null;
       renderLocal();
     });
     scrollMoveList();
@@ -3747,10 +3884,12 @@
     var moves = legalMoves(state);
     if (!moves.length) return null;
     var depth = difficulty === 'hard' ? 3 : difficulty === 'medium' ? 2 : 1;
-    var noise = difficulty === 'hard' ? 0 : difficulty === 'medium' ? 30 : 160;
+    var noise = difficulty === 'hard' ? 0 : difficulty === 'medium' ? 30
+      : difficulty === 'gentle' ? 320 : 160;
 
-    // Easy sometimes just grabs a random move — everybody blunders while learning.
-    if (difficulty === 'easy' && Math.random() < 0.3) {
+    // Gentle/Casual sometimes just grab a random move — blunders included.
+    if ((difficulty === 'easy' && Math.random() < 0.3) ||
+        (difficulty === 'gentle' && Math.random() < 0.55)) {
       return moves[Math.floor(Math.random() * moves.length)];
     }
     var best = null, bestScore = -Infinity;
@@ -4004,44 +4143,27 @@
     var done = record.solved[today];
     var startedAt = record.startedAt[today];
     var streak = effectiveStreak(record);
-    var status;
+    var side = '';
     if (done) {
-      status = '✓ Solved today' +
-        (done.timeMs ? ' in ' + formatElapsed(done.timeMs) : '') +
-        (done.attempts > 1 ? ' (' + done.attempts + ' tries' : ' (first try') +
-        (done.hintUsed ? ', with a hint)' : ')') + '.';
-    } else if (startedAt) {
-      status = '⏱ Your timer is already running — ' +
-        '<span id="daily-card-elapsed">' +
-        formatElapsed(Date.now() - startedAt) + '</span> so far. ' +
-        'First try counts, so finish when you are ready.';
-    } else {
-      status = '🏆 Fastest solve wins the day. ' +
-        '<strong>First try counts — the timer starts the moment you ' +
-        'open today\'s puzzle</strong>, and leaving does not stop it. ' +
-        'Wrong move +0:10, hint +0:30.';
-      if (streak > 0) status += ' 🔥 ' + streak + '-day streak — keep it going!';
+      side = '✓' + (done.timeMs ? ' ' + formatElapsed(done.timeMs) : '');
+    } else if (streak > 0) {
+      side = streak + '-day streak';
     }
-    if (record.bestStreak > 1 && streak !== record.bestStreak) {
-      status += ' Best streak: ' + record.bestStreak + ' days.';
+    var sub = puzzleKindLabel(puzzle) + ' · hint +0:30 · wrong +0:10';
+    if (startedAt && !done) {
+      sub = 'Timer running · <span id="daily-card-elapsed">' +
+        formatElapsed(Date.now() - startedAt +
+          ((record.progress[today] || {}).penaltyMs || 0)) + '</span>';
     }
     return '<div class="daily-card">' +
-      '<div class="daily-head"><span class="mode-icon" aria-hidden="true">☀</span>' +
-      '<span><span class="mode-name">Daily Puzzle</span>' +
-      '<span class="mode-desc">' + esc(prettyDateKey(today)) + ' · ' +
-      esc(puzzleKindLabel(puzzle)) + '</span></span>' +
-      (done ? '<span class="daily-check" aria-label="Solved">✓</span>' : '') +
-      '</div>' +
-      '<p class="daily-status">' + status + '</p>' +
-      '<div class="btn-row"><button type="button" class="big-btn btn-primary" ' +
-      'data-action="start-daily">' +
-      (done ? 'Replay today\'s puzzle (practice)'
-        : startedAt ? 'Continue today\'s puzzle ⏱'
-        : 'Start today\'s puzzle — timer starts now') +
+      '<button type="button" class="daily-card-main" data-action="start-daily" ' +
+      'style="text-align:left;padding:0">' +
+      '<span class="daily-card-title">Daily</span>' +
+      (side ? ' <span class="daily-card-side">' + esc(side) + '</span>' : '') +
+      '<span class="daily-card-sub" style="display:block">' + sub + '</span>' +
       '</button>' +
-      '<button type="button" class="big-btn btn-secondary" ' +
-      'data-action="open-daily-leaderboard">🏆 Leaderboard</button>' +
-      '</div></div>';
+      '<button type="button" class="daily-board-btn" ' +
+      'data-action="open-daily-leaderboard">Board</button></div>';
   }
 
   function startDaily() {
@@ -4315,16 +4437,14 @@
   /* ----- Daily leaderboard (fastest first try wins the day) ----- */
 
   function medalFor(rank) {
-    return rank === 1 ? '🥇' : rank === 2 ? '🥈' : rank === 3 ? '🥉'
-      : '#' + rank;
+    return '#' + rank;
   }
 
   function dailyBoardsHTML(data, dateKey) {
     if (!data || !data.ok) {
-      return '<div class="daily-board"><h3>🏆 Leaderboard</h3>' +
-        '<p class="muted">Leaderboard unavailable right now — ' +
-        'your time is saved on this device and will be sent when ' +
-        'the clubhouse is reachable.</p></div>';
+      return '<div class="daily-board"><h3>Leaderboard</h3>' +
+        '<p class="muted">Unavailable right now — your time is saved ' +
+        'on this device.</p></div>';
     }
     var board = data.board || [];
     var todayRows = board.length
@@ -4334,34 +4454,30 @@
             '<td>' + esc(r.name) + (r.you ? ' (you)' : '') + '</td>' +
             '<td class="daily-time">' + formatElapsed(r.timeMs) + '</td>' +
             '<td>' + r.attempts + (r.attempts === 1 ? ' try' : ' tries') +
-            (r.hintUsed ? ' 💡' : '') + '</td></tr>';
+            (r.hintUsed ? ' · hint' : '') + '</td></tr>';
         }).join('')
-      : '<tr><td colspan="4" class="muted">Nobody has solved it yet today — ' +
-        'first place is wide open!</td></tr>';
+      : '<tr><td colspan="4" class="muted">Nobody yet today.</td></tr>';
     var totals = data.totals || [];
     var totalRows = totals.length
       ? totals.map(function (r) {
           return '<tr' + (r.you ? ' class="daily-you"' : '') + '>' +
             '<td>' + esc(r.name) + (r.you ? ' (you)' : '') + '</td>' +
-            '<td>🥇×' + r.firsts + '</td><td>🥈×' + r.seconds + '</td>' +
-            '<td>🥉×' + r.thirds + '</td>' +
+            '<td>1st×' + r.firsts + '</td><td>2nd×' + r.seconds + '</td>' +
+            '<td>3rd×' + r.thirds + '</td>' +
             '<td>' + r.solves + (r.solves === 1 ? ' solve' : ' solves') + '</td>' +
             '<td class="daily-time">' +
             (r.bestTimeMs ? formatElapsed(r.bestTimeMs) : '—') + '</td></tr>';
         }).join('')
-      : '<tr><td colspan="6" class="muted">No results yet — ' +
-        'today could be the first name on the board.</td></tr>';
-    return '<div class="daily-board"><h3>🏆 ' +
-      esc(prettyDateKey(dateKey || data.date || todayKey())) + '</h3>' +
+      : '<tr><td colspan="6" class="muted">No podiums yet.</td></tr>';
+    return '<div class="daily-board"><h3>Today</h3>' +
       '<table class="daily-table"><thead><tr><th>Place</th><th>Who</th>' +
       '<th>Time</th><th>Tries</th></tr></thead><tbody>' + todayRows +
       '</tbody></table>' +
-      '<h3>👑 All-time podium</h3>' +
+      '<h3>All-time</h3>' +
       '<table class="daily-table"><thead><tr><th>Who</th><th>1st</th>' +
       '<th>2nd</th><th>3rd</th><th>Solves</th><th>Best</th></tr></thead>' +
       '<tbody>' + totalRows + '</tbody></table>' +
-      '<p class="muted daily-board-note">💡 = used a hint. ' +
-      'Only your first try each day counts.</p></div>';
+      '<p class="muted daily-board-note">Hint marked. First try counts.</p></div>';
   }
 
   function paintDailyBoards(data, dateKey) {
@@ -4410,21 +4526,11 @@
   function renderDailyLeaderboard() {
     S.screen = 'daily-leaderboard';
     var today = todayKey();
-    appEl.innerHTML = topBarHTML() +
-      '<div class="card daily-board-card">' +
-      '<h1 class="center">☀ Daily Puzzle Leaderboard</h1>' +
-      '<p class="center muted">Fastest first try wins the day. ' +
-      'Looking at this page does <strong>not</strong> start your timer — ' +
-      'that only happens when you open the puzzle.</p>' +
-      '<div id="daily-boards-slot"><p class="center muted">' +
-      'Asking the clubhouse…</p></div>' +
-      '<div class="btn-row" style="justify-content:center">' +
-      '<button type="button" class="big-btn btn-secondary" ' +
-      'data-action="refresh-daily-leaderboard">Refresh</button>' +
-      '<button type="button" class="big-btn btn-primary" ' +
-      'data-action="go-home">Back to Home</button>' +
+    appEl.innerHTML = '<div class="screen">' + topBarHTML('Daily board') +
+      '<div class="scroll-area">' +
+      '<p class="center muted">Fastest first try wins. Viewing does not start your timer.</p>' +
+      '<div id="daily-boards-slot"><p class="center muted">Loading…</p></div>' +
       '</div></div>';
-    window.scrollTo(0, 0);
     // If a result is still waiting to be sent, send it first so the
     // board already includes it.
     submitPendingDailyResult().then(function (sent) {
@@ -4455,15 +4561,14 @@
     var streak = effectiveStreak(record);
     var needsName = !pz.practice && (!S.name || !S.name.trim());
     S.screen = 'puzzle-done';
-    appEl.innerHTML = topBarHTML() +
-      '<div class="result-banner" role="status">' +
-      '<div class="result-big">☀ Daily Puzzle solved!</div>' +
+    appEl.innerHTML = '<div class="screen">' + topBarHTML('Daily') +
+      '<div class="scroll-area"><div class="result-banner" role="status">' +
+      '<div class="result-big">Solved</div>' +
       '<div class="result-sub">' + esc(pz.current.title || '') + ' · ' +
       esc(puzzleKindLabel(pz.current)) + '</div>' +
       (pz.practice
-        ? '<p class="daily-done-line">Practice replay — today\'s ' +
-          'first-try result was already counted.</p>'
-        : '<p class="daily-your-time">⏱ Your time: <strong>' +
+        ? '<p class="daily-done-line">Practice — first try already counted.</p>'
+        : '<p class="daily-your-time"><strong>' +
           formatElapsed(elapsedMs) + '</strong>' +
           (pz.penaltyMs
             ? ' <span class="muted">(includes +' +
@@ -4473,10 +4578,8 @@
           (needsName ? 'Your time is saved on this device.'
             : 'Sending your time to the leaderboard…') + '</p>') +
       '<p class="daily-done-line">' +
-      (streak > 1
-        ? '🔥 ' + streak + '-day streak! Come back tomorrow to keep it alive.'
-        : 'Come back tomorrow for a new one — that is how a streak starts.') +
-      (record.bestStreak > 1 ? ' Best streak: ' + record.bestStreak + ' days.' : '') +
+      (streak > 0 ? streak + '-day streak' : '') +
+      (record.bestStreak > 1 ? ' · best ' + record.bestStreak : '') +
       '</p>' +
       (needsName
         ? '<div class="daily-name-box">' +
@@ -4494,11 +4597,10 @@
         : '<p class="center muted">Asking the clubhouse…</p>') +
       '</div>' +
       '<div class="btn-row" style="justify-content:center">' +
-      '<button type="button" class="big-btn btn-primary" data-action="go-home">Back to Home</button>' +
+      '<button type="button" class="big-btn btn-primary" data-action="go-home">Home</button>' +
       '<button type="button" class="big-btn btn-secondary" data-action="start-puzzle">Puzzle Rush</button>' +
-      '<button type="button" class="big-btn btn-ghost" data-action="start-daily">Replay (practice)</button>' +
-      '</div></div>';
-    window.scrollTo(0, 0);
+      '<button type="button" class="big-btn btn-ghost" data-action="start-daily">Practice</button>' +
+      '</div></div></div></div>';
     if (!pz.practice && !needsName) sendDailyAndPaint(today);
     if (pz.practice) {
       fetchDailyLeaderboard(today).then(function (data) {
@@ -4544,16 +4646,15 @@
     var accuracy = pz.attempted
       ? Math.round((pz.score / pz.attempted) * 100) + '% of puzzles finished'
       : 'No puzzles finished this time — the next run is yours.';
-    appEl.innerHTML = topBarHTML() +
-      '<div class="result-banner" role="status">' +
-      '<div class="result-big">Time! You solved ' + pz.score +
+    appEl.innerHTML = '<div class="screen">' + topBarHTML('Puzzle Rush') +
+      '<div class="scroll-area center" style="display:flex;flex-direction:column;justify-content:center">' +
+      '<div class="result-big">' + pz.score +
       (pz.score === 1 ? ' puzzle' : ' puzzles') + '</div>' +
       '<div class="result-sub">' + esc(accuracy) + '</div>' +
       '<div class="btn-row" style="justify-content:center">' +
-      '<button type="button" class="big-btn btn-primary" data-action="start-puzzle">Play again</button>' +
-      '<button type="button" class="big-btn btn-secondary" data-action="go-home">Back to Home</button>' +
-      '</div></div>';
-    window.scrollTo(0, 0);
+      '<button type="button" class="big-btn btn-primary" data-action="start-puzzle">Again</button>' +
+      '<button type="button" class="big-btn btn-secondary" data-action="go-home">Home</button>' +
+      '</div></div></div>';
   }
 
   function updatePuzzleClock() {
@@ -4562,7 +4663,7 @@
     if (S.screen === 'puzzle' && pz && pz.mode === 'daily'
         && !pz.practice && pz.startedAt && !pz.over) {
       var timerEl = document.getElementById('daily-timer');
-      if (timerEl) timerEl.textContent = '⏱ ' + formatElapsed(dailyElapsedMs(pz));
+      if (timerEl) timerEl.textContent = formatElapsed(dailyElapsedMs(pz));
     }
     if (S.screen === 'home') {
       var cardEl = document.getElementById('daily-card-elapsed');
@@ -4587,64 +4688,55 @@
   function renderPuzzle() {
     var pz = S.puzzle;
     if (!pz) { renderHome(); return; }
-    // Land at the top of the puzzle (Jaylen, 2026-12-26) — only on
-    // entering a run, never on move re-renders.
-    var scrollKey = pz.mode + ':' + pz.token;
-    var needScroll = lastPuzzleScrollToken !== scrollKey;
-    lastPuzzleScrollToken = scrollKey;
     S.screen = 'puzzle';
     var orientation = S.orientationOverride || pz.playerColor;
     var isDaily = pz.mode === 'daily';
     var record = isDaily ? loadDailyRecord() : null;
     var streak = isDaily ? effectiveStreak(record) : 0;
-
-    var sidePanel =
-      '<div class="panel-card"><h3>' +
-      esc(isDaily ? 'Daily Puzzle' : ((pz.current && pz.current.title) || 'Find the move')) +
-      '</h3>' +
-      '<p><strong>' + esc(puzzleKindLabel(pz.current)) + '</strong></p>' +
-      '<p>You are <strong>' + colorWord(pz.playerColor) + '</strong>. ' +
-      esc(puzzleGoalText(pz.current)) + '</p>' +
-      (isDaily && pz.practice
-        ? '<p class="muted">Practice replay — today\'s first-try result is already counted. No timer pressure.</p>'
-        : isDaily
-          ? '<p class="muted">⏱ First try counts — your timer is running. Fastest solve wins the day! Wrong move +0:10, hint +0:30.</p>'
-          : '') +
-      (pz.hintText ? '<p><strong>Hint:</strong> ' + esc(pz.hintText) + '</p>' : '') +
-      '<div class="btn-row">' +
-      '<button type="button" class="big-btn btn-secondary" data-action="puzzle-hint">' +
-      (isDaily && !pz.practice && !pz.hintUsed ? 'Hint (+0:30)' : 'Hint') + '</button>' +
+    var controlsHTML = '<div class="ctl-row">' +
+      '<button type="button" class="ctl-btn" data-action="puzzle-hint">' +
+      icon('bulb') + '<span>' +
+      (isDaily && !pz.practice && !pz.hintUsed ? 'Hint +0:30' : 'Hint') +
+      '</span></button>' +
       (isDaily ? '' :
-        '<button type="button" class="big-btn btn-secondary" data-action="puzzle-skip">Skip puzzle</button>') +
-      '</div>' +
-      settingsRowHTML() +
-      '<div class="btn-row"><button type="button" class="big-btn btn-ghost" data-action="go-home">' +
-      (isDaily ? 'Back to Home' : 'Quit Puzzle Rush') + '</button></div>' +
-      '</div>';
-
-    appEl.innerHTML = topBarHTML() +
-      '<div class="game-layout"><div class="board-col">' +
-      '<div class="puzzle-head">' +
+        '<button type="button" class="ctl-btn" data-action="puzzle-skip">' +
+        icon('skip') + '<span>Skip</span></button>') +
+      ctlBtn('flip-board', 'flip', 'Flip') +
       (isDaily
-        ? '<div class="score-big">☀ ' + esc(prettyDateKey(pz.dailyDate || todayKey())) + '</div>' +
-          (pz.practice
-            ? '<div class="daily-streak-chip">Practice — no timer</div>'
-            : '<div class="daily-timer" id="daily-timer" aria-label="Your time so far">⏱ ' +
-              formatElapsed(pz.startedAt ? dailyElapsedMs(pz) : 0) + '</div>') +
-          (streak > 0
-            ? '<div class="daily-streak-chip">🔥 ' + streak + '-day streak</div>' : '')
-        : '<div class="score-big">Solved: ' + pz.score + '</div>' +
-          '<div class="clock running" id="puzzle-clock" aria-label="Time left">3:00</div>') +
+        ? ctlBtn('open-daily-leaderboard', 'table', 'Board') : '') +
+      '</div>';
+    appEl.innerHTML = '<div class="screen">' +
+      topBarHTML(isDaily ? 'Daily' : 'Puzzle Rush', {
+        extra: isDaily && streak > 0
+          ? '<span class="daily-streak-chip">' + streak + '-day streak</span>'
+          : ''
+      }) +
+      '<div class="puzzle-head">' +
+      '<span class="score-big">' + esc(puzzleKindLabel(pz.current)) + '</span>' +
+      (isDaily
+        ? (pz.practice
+            ? '<span class="daily-streak-chip">Practice</span>'
+            : '<span class="daily-timer" id="daily-timer" aria-label="Your time so far">' +
+              formatElapsed(pz.startedAt ? dailyElapsedMs(pz) : 0) + '</span>')
+        : '<span class="score-big" style="flex:none">Solved ' + pz.score + '</span>' +
+          '<span class="clock running" id="puzzle-clock" aria-label="Time left">3:00</span>') +
       '</div>' +
-      '<div class="puzzle-message ' + pz.messageKind + '" role="status">' + esc(pz.message) + '</div>' +
+      '<div class="puzzle-message ' + pz.messageKind + '" role="status">' +
+      esc(pz.hintText ? 'Hint: ' + pz.hintText : pz.message) + '</div>' +
       '<div id="board-slot"></div>' +
       '<div id="confirm-slot" class="confirm-slot"></div>' +
-      '</div><div class="side-panel">' + sidePanel + '</div></div>';
-
+      '<div class="last-move-line"></div>' +
+      '</div>';
     mountBoard($('#board-slot'), $('#confirm-slot'), {
       state: pz.state,
       orientation: orientation,
       movable: pz.busy || pz.over ? null : pz.playerColor,
+      yourTurn: !pz.busy && !pz.over,
+      instantMove: function () {
+        // Rush: confirm off under 0:30 left. Daily: toggle only.
+        return pz.mode === 'rush' && pz.deadline - Date.now() < 30000;
+      },
+      controlsHTML: controlsHTML,
       lastMove: null,
       hintSq: pz.hintSq,
       contextKey: 'puzzle:' + pz.token + ':' + pz.idx + ':' + pz.solutionStep + ':' + safeToFEN(pz.state),
@@ -4655,7 +4747,6 @@
       renderPuzzle();
     });
     updatePuzzleClock();
-    if (needScroll) window.scrollTo(0, 0);
   }
 
   /* ----------------------------------------------------------
@@ -4727,11 +4818,48 @@
 
     switch (action) {
       case 'go-home':
+        closeSheet();
         goHome();
+        break;
+
+      case 'open-play':
+        openPlaySheet();
+        break;
+
+      case 'open-settings':
+        openSettings();
+        break;
+
+      case 'toggle-sound':
+        S.soundOn = !S.soundOn;
+        store('fc-sound', S.soundOn ? 'on' : 'off');
+        if (S.screen === 'home') renderHome();
+        break;
+
+      case 'open-table':
+        openSheet('Table', S._tableHTML || '<p class="muted">Nothing yet.</p>',
+          function () {
+            var flipToggle = $('#flip-pass-toggle');
+            if (flipToggle && S.local) {
+              flipToggle.addEventListener('change', function () {
+                S.local.flipPass = flipToggle.checked;
+                S.options.flipPass = flipToggle.checked;
+                S.orientationOverride = null;
+                closeSheet();
+                renderLocal();
+              });
+            }
+            scrollMoveList();
+          });
+        break;
+
+      case 'flip-board':
+        if (S._flipHandler) S._flipHandler();
         break;
 
       case 'open-profile':
         readNameInput();
+        closeSheet();
         renderProfile();
         break;
 
@@ -4806,22 +4934,17 @@
           var mark = b.querySelector('.theme-chosen');
           if (mark) mark.textContent = chosen ? '✓ Chosen' : '';
         });
-        var themeName = BOARD_THEMES.filter(function (t) {
-          return t.id === S.boardTheme;
-        })[0].name;
-        toast(themeName + ' board it is!');
+        paintHomeBoard();
+        refreshBoard();
         break;
       }
 
       case 'choose-mode': {
         readNameInput();
+        closeSheet();
         var mode = btn.dataset.mode;
         if (mode === 'howto') renderHowTo();
-        else if (['duel', 'koth', 'tournament', 'roundrobin'].indexOf(mode) !== -1) {
-          if (requireName()) renderOptions(mode);
-        } else {
-          renderOptions(mode);
-        }
+        else openPlaySheet(mode);
         break;
       }
 
@@ -4848,6 +4971,12 @@
         break;
 
       case 'start-from-options': {
+        var sheetName2 = $('#sheet-name');
+        if (sheetName2 && sheetName2.value.trim()) {
+          S.name = sheetName2.value.trim().slice(0, 24);
+          store('fc-name', S.name);
+        }
+        savePassNames();
         var startMode = S.options.mode;
         if (startMode === 'computer' || startMode === 'pass') startLocal(startMode);
         else createOnlineGame();
@@ -4855,6 +4984,7 @@
       }
 
       case 'start-puzzle':
+        closeSheet();
         startPuzzle();
         break;
 
@@ -4945,7 +5075,7 @@
 
       case 'time-request':
         if (onlineSend({ type: 'timeRequest', gameId: resolveGameId(btn.dataset.game) })) {
-          toast('Asked for +2 minutes — waiting for them to decide.');
+          toast('Asked — +2:00 to both clocks if they accept.');
         }
         break;
 
@@ -4959,7 +5089,7 @@
 
       case 'time-cancel':
         if (onlineSend({ type: 'timeCancel', gameId: resolveGameId(btn.dataset.game) })) {
-          toast('Time request cancelled.');
+          toast('Cancelled.');
         }
         break;
 
@@ -5030,10 +5160,10 @@
         settleLocalClock();
         if (!S.local || S.local.over) break;
         if (S.local.kind === 'computer') {
-          // The computer is a good sport: it always says yes, so the
-          // button can be tested here exactly as it works online.
-          S.local.clocksMs[S.local.playerColor] += 120000;
-          S.local.message = 'The computer gave you +2 minutes. Good sport!';
+          // Computer always accepts; both clocks gain (2026-12-26).
+          S.local.clocksMs.w += 120000;
+          S.local.clocksMs.b += 120000;
+          S.local.message = '+2:00 to both clocks.';
           renderLocal();
         } else if (!S.local.timeRequestBy) {
           S.local.timeRequestBy = S.local.state.turn;
@@ -5046,9 +5176,9 @@
         if (S.local && S.local.timeRequestBy && S.local.clocksMs) {
           settleLocalClock();
           if (S.local && !S.local.over) {
-            S.local.clocksMs[S.local.timeRequestBy] += 120000;
-            S.local.message = '2 minutes added to ' +
-              S.local.names[S.local.timeRequestBy] + "'s clock.";
+            S.local.clocksMs.w += 120000;
+            S.local.clocksMs.b += 120000;
+            S.local.message = '+2:00 to both clocks.';
             S.local.timeRequestBy = null;
             renderLocal();
           }
@@ -5058,7 +5188,7 @@
       case 'local-time-decline':
         if (S.local) {
           S.local.timeRequestBy = null;
-          S.local.message = '+2 minutes declined — play on!';
+          S.local.message = 'Declined.';
           renderLocal();
         }
         break;

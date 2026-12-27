@@ -594,7 +594,7 @@ async function testTimeRequest() {
       'e4 played with request pending');
     assert(activeGame(st).timeRequestBy === alice.playerId, 'request survives a move');
 
-    // Bob accepts: exactly +120s to Alice only.
+    // Bob accepts: exactly +120s to BOTH clocks (Jaylen, 2026-12-26).
     const beforeW = activeGame(bob.state).clocksMs.w;
     const beforeB = activeGame(bob.state).clocksMs.b;
     bob.send({ type: 'timeAccept', gameId: game.id });
@@ -602,7 +602,8 @@ async function testTimeRequest() {
       activeGame(x).timeNotice && activeGame(x).timeNotice.kind === 'accepted', 'time accepted');
     assert(activeGame(st).clocksMs.w === beforeW + 120000,
       `accept adds exactly 120s to requester (${beforeW} -> ${activeGame(st).clocksMs.w})`);
-    assert(activeGame(st).clocksMs.b === beforeB, 'accept leaves opponent clock untouched');
+    assert(activeGame(st).clocksMs.b === beforeB + 120000,
+      'accept adds exactly 120s to opponent too (both clocks)');
     assert(activeGame(st).timeNotice.requesterId === alice.playerId, 'notice names the requester');
 
     // Bob asks while his own clock is running; Alice accepts.
@@ -616,7 +617,8 @@ async function testTimeRequest() {
       activeGame(x).timeNotice && activeGame(x).timeNotice.seq === 2, 'running-clock accept');
     assert(activeGame(st).clocksMs.b === runBeforeB + 120000,
       'accept while clock running adds exactly 120s to stored clock');
-    assert(activeGame(st).clocksMs.w === runBeforeW, 'running-clock accept leaves other clock untouched');
+    assert(activeGame(st).clocksMs.w === runBeforeW + 120000,
+      'running-clock accept adds 120s to the other clock too');
 
     // Decline: no time added.
     bob.send({ type: 'move', gameId: game.id, from: 52, to: 36 }); // e5
