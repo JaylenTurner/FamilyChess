@@ -1834,7 +1834,7 @@
         });
 
         html += '<div class="rec-label">Standings</div>' +
-          ranked.slice(0, 5).map(function (p, idx) {
+          ranked.map(function (p, idx) {
             return '<div class="rec-row' + (p.deviceId === me ? ' me' : '') +
               '"><span class="rec-rank">' + (idx + 1) + '</span>' +
               '<span class="rec-name">' + esc(p.name) +
@@ -1849,7 +1849,7 @@
 
       if (board.recent && board.recent.length) {
         html += '<div class="rec-label">Recent</div><ul class="recent-list">' +
-          board.recent.slice(0, 3).map(function (g) {
+          board.recent.slice(0, 15).map(function (g) {
             var text = !g.winnerDevice
               ? esc(g.whiteName) + ' drew with ' + esc(g.blackName)
               : esc(g.winnerDevice === g.whiteDevice ? g.whiteName : g.blackName) +
@@ -1947,13 +1947,13 @@
     }
   }
 
-  // Clean v2 records: standings + head-to-head + recent, few words,
-  // capped rows so the screen never scrolls.
+  // Clean v2 records: standings + head-to-head + recent, few words.
+  // Records scrolls (Jaylen 2026-12-26) so full lists show.
   function cleanRecordsHTML(vsRows) {
     var html = '';
     if (vsRows && vsRows.length) {
       html += '<div class="rec-label">Head-to-head</div>' +
-        vsRows.slice(0, 4).map(function (r) {
+        vsRows.map(function (r) {
           return '<div class="rec-row"><span>' + esc(r.name) + '</span>' +
             '<span class="rec-score">' + r.w + '–' + r.l +
             (r.d ? '–' + r.d : '') + '</span></div>';
@@ -4136,9 +4136,7 @@
       '<span class="daily-card-title">Daily</span>' +
       (side ? ' <span class="daily-card-side">' + esc(side) + '</span>' : '') +
       '<span class="daily-card-sub" style="display:block">' + sub + '</span>' +
-      '</button>' +
-      '<button type="button" class="daily-board-btn" ' +
-      'data-action="open-daily-leaderboard">Board</button></div>';
+      '</button></div>';
   }
 
   function startDaily() {
@@ -4426,31 +4424,37 @@
       ? board.map(function (r) {
           return '<tr' + (r.you ? ' class="daily-you"' : '') + '>' +
             '<td class="daily-place">' + medalFor(r.rank) + '</td>' +
-            '<td>' + esc(r.name) + (r.you ? ' (you)' : '') + '</td>' +
+            '<td class="daily-name">' + esc(r.name) +
+            (r.you ? ' (you)' : '') + '</td>' +
             '<td class="daily-time">' + formatElapsed(r.timeMs) + '</td>' +
-            '<td>' + r.attempts + (r.attempts === 1 ? ' try' : ' tries') +
-            (r.hintUsed ? ' · hint' : '') + '</td></tr>';
+            '<td class="daily-num">' + r.attempts +
+            (r.hintUsed ? ' 💡' : '') + '</td></tr>';
         }).join('')
       : '<tr><td colspan="4" class="muted">Nobody yet today.</td></tr>';
     var totals = data.totals || [];
     var totalRows = totals.length
       ? totals.map(function (r) {
           return '<tr' + (r.you ? ' class="daily-you"' : '') + '>' +
-            '<td>' + esc(r.name) + (r.you ? ' (you)' : '') + '</td>' +
-            '<td>1st×' + r.firsts + '</td><td>2nd×' + r.seconds + '</td>' +
-            '<td>3rd×' + r.thirds + '</td>' +
-            '<td>' + r.solves + (r.solves === 1 ? ' solve' : ' solves') + '</td>' +
+            '<td class="daily-name">' + esc(r.name) +
+            (r.you ? ' (you)' : '') + '</td>' +
+            '<td class="daily-num">' + r.firsts + '</td>' +
+            '<td class="daily-num">' + r.seconds + '</td>' +
+            '<td class="daily-num">' + r.thirds + '</td>' +
+            '<td class="daily-num">' + r.solves + '</td>' +
             '<td class="daily-time">' +
             (r.bestTimeMs ? formatElapsed(r.bestTimeMs) : '—') + '</td></tr>';
         }).join('')
       : '<tr><td colspan="6" class="muted">No podiums yet.</td></tr>';
     return '<div class="daily-board"><h3>Today</h3>' +
-      '<table class="daily-table"><thead><tr><th>Place</th><th>Who</th>' +
-      '<th>Time</th><th>Tries</th></tr></thead><tbody>' + todayRows +
-      '</tbody></table>' +
+      '<table class="daily-table dt-today"><thead><tr><th>#</th><th>Who</th>' +
+      '<th>Time</th><th class="daily-num">Tries</th></tr></thead><tbody>' +
+      todayRows + '</tbody></table>' +
       '<h3>All-time</h3>' +
-      '<table class="daily-table"><thead><tr><th>Who</th><th>1st</th>' +
-      '<th>2nd</th><th>3rd</th><th>Solves</th><th>Best</th></tr></thead>' +
+      '<table class="daily-table dt-all"><thead><tr><th>Who</th>' +
+      '<th class="daily-num" aria-label="First places">🥇</th>' +
+      '<th class="daily-num" aria-label="Second places">🥈</th>' +
+      '<th class="daily-num" aria-label="Third places">🥉</th>' +
+      '<th class="daily-num">Solves</th><th>Best</th></tr></thead>' +
       '<tbody>' + totalRows + '</tbody></table>' +
       '<p class="muted daily-board-note">Hint marked. First try counts.</p></div>';
   }

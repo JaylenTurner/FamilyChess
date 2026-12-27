@@ -188,7 +188,6 @@ p { margin: 0.4em 0; }
 .daily-card-title { font-family: Georgia, serif; font-size: 1.4rem; font-weight: 600; }
 .daily-card-sub { color: var(--dim); font-size: 0.85rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .daily-card-side { color: var(--accent); font-weight: 700; text-align: right; flex: none; }
-.daily-board-btn { color: var(--accent); font-weight: 700; padding: 10px 6px; flex: none; }
 .home-pills { display: flex; gap: 12px; margin-bottom: 16px; }
 .home-pill {
   flex: 1; background: var(--surface); border: 1px solid var(--border);
@@ -526,9 +525,19 @@ p { margin: 0.4em 0; }
 .puzzle-message.bad { color: var(--danger); }
 .puzzle-message.good { color: var(--confirm); }
 .daily-your-time { font-size: 1.3rem; }
-.daily-board table, .daily-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-.daily-table th, .daily-table td { padding: 7px 8px; text-align: left; border-bottom: 1px solid var(--border); }
-.daily-table th { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--dim); }
+.daily-board table, .daily-table { width: 100%; max-width: 100%; table-layout: fixed;
+  border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 0.95rem; }
+.daily-table th, .daily-table td { padding: 8px 4px; text-align: left;
+  border-bottom: 1px solid var(--border); white-space: nowrap; overflow: hidden; }
+.daily-table th { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--dim); }
+.daily-table .daily-name { text-overflow: ellipsis; font-weight: 600; }
+.daily-table .daily-num { text-align: center; }
+.daily-table .daily-time { text-align: right; }
+.dt-today th:nth-child(1) { width: 11%; } .dt-today th:nth-child(2) { width: 39%; }
+.dt-today th:nth-child(3) { width: 28%; } .dt-today th:nth-child(4) { width: 22%; }
+.dt-all th:nth-child(1) { width: 33%; } .dt-all th:nth-child(2),
+.dt-all th:nth-child(3), .dt-all th:nth-child(4) { width: 11%; }
+.dt-all th:nth-child(5) { width: 16%; } .dt-all th:nth-child(6) { width: 18%; }
 .daily-you td { font-weight: 700; color: var(--accent); }
 .daily-time { font-weight: 700; }
 .daily-name-box { margin: 14px 0; }
@@ -650,7 +659,7 @@ p { margin: 0.4em 0; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 
-/* Records v2 clean + tabs (Jaylen 2026-12-26): one phone screen, no scroll */
+/* Records v2 clean + tabs (Jaylen 2026-12-26): body scrolls, shell fixed */
 .records-screen { overflow: hidden; }
 .records-tabs { display: flex; gap: 6px; margin: 4px 20px 8px; padding: 4px;
   background: var(--surface); border: 1px solid var(--border);
@@ -659,8 +668,8 @@ p { margin: 0.4em 0; }
   font: inherit; font-weight: 700; padding: 9px 0; border-radius: 999px;
   touch-action: manipulation; }
 .records-tab.active { background: var(--accent); color: #fff; }
-.records-body { flex: 1; min-height: 0; overflow: hidden;
-  padding: 2px 20px 14px; }
+.records-body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
+  -webkit-overflow-scrolling: touch; padding: 2px 20px 28px; }
 .rec-label { font-size: .72rem; font-weight: 800; letter-spacing: .08em;
   text-transform: uppercase; color: var(--dim); margin: 12px 0 4px; }
 .rec-row { display: flex; align-items: baseline; gap: 10px;
