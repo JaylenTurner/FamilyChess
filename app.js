@@ -192,6 +192,7 @@
     showCoords: store('fc-coords') !== 'off',
     turnAlert: store('fc-turn-alert') !== 'off',
     confirmMoves: store('fc-confirm-moves') !== 'off', // default ON (Jaylen)
+    premoveOn: store('fc-premove') === 'on', // default OFF, advanced (Jaylen 2026-12-27)
     soundOn: store('fc-sound') !== 'off',
     boardTheme: store('fc-board-theme') || 'green', // green | brown | purple | blue
     profileTab: 'record',        // record | settings (My Profile tabs)
@@ -1195,6 +1196,7 @@
       }).join('') + '</div>' +
       '<div class="sheet-label">Board</div>' +
       toggleRow('confirm', 'Confirm moves', 'Preview first, then confirm. Instant under 0:30.', S.confirmMoves) +
+      toggleRow('premove', 'Premove — advanced', 'Queue your move on their turn.', S.premoveOn) +
       toggleRow('coords', 'Square labels', '', S.showCoords) +
       toggleRow('turn-sound', 'Your-turn sound', '', S.turnAlert) +
       (S.local && S.local.kind === 'pass' && S.screen === 'local'
@@ -1212,6 +1214,18 @@
             S.confirmMoves = on;
             store('fc-confirm-moves', on ? 'on' : 'off');
             if (!on && boardUI.preview) confirmPreview();
+          } else if (key === 'premove') {
+            S.premoveOn = on;
+            store('fc-premove', on ? 'on' : 'off');
+            if (!on) { // drop anything queued; no plan/premove while off
+              if (S.online) S.online.premove = null;
+              if (S.local) S.local.premove = null;
+              clearBoardTaps();
+            }
+            // Re-mount board so premoveColor reflects the setting now.
+            if (S.screen === 'online') renderOnline();
+            else if (S.screen === 'local') renderLocal();
+            else refreshBoard();
           } else if (key === 'coords') {
             S.showCoords = on;
             store('fc-coords', on ? 'on' : 'off');
@@ -2394,8 +2408,8 @@
       '<h3>No accidental moves</h3>' +
       '<p>Tap a piece to see its dots, then tap a dotted square — or just drag the piece there — to preview the move, then tap the big green ' +
       '<strong>Confirm Move</strong> button. Nothing counts until you confirm. Fat fingers welcome.</p>' +
-      '<h3>Plan on their turn</h3>' +
-      '<p>You can tap or pick up your pieces while you wait, to see where they can go. ' +
+      '<h3>Plan on their turn (advanced)</h3>' +
+      '<p>Turn on <strong>Premove</strong> in board settings first. Then you can tap or pick up your pieces while you wait, to see where they can go. ' +
       'Drop a piece on a dotted square to <strong>premove</strong> — it plays the instant your turn starts. ' +
       'Or keep holding it and drop it when your turn begins; that way you see their move first.</p>' +
       '<h3>Look back at earlier moves</h3>' +
@@ -3103,6 +3117,7 @@
     if (S.online.premove && S.online.premove.gameId !== game.id) {
       S.online.premove = null;
     }
+    if (!S.premoveOn) S.online.premove = null;
     if (myTurn && S.online.premove) {
       var pm = S.online.premove;
       S.online.premove = null;
@@ -3277,9 +3292,10 @@
         var ms = onlineClockMs(game, myColor);
         return myTurn && ms != null && ms < 30000;
       },
-      // Planning/premove is always available on their turn now
-      // (Jaylen, 2026-12-25), not just under 30 seconds.
-      premoveColor: (!myTurn && !finished && !waiting) ? myColor : null,
+      // Premove/plan only when the advanced setting is on
+      // (Jaylen, 2026-12-27: off by default).
+      premoveColor: (S.premoveOn && !myTurn && !finished && !waiting)
+        ? myColor : null,
       premove: S.online.premove,
       onPremove: function (from, to) {
         S.online.premove = { gameId: game.id, from: from, to: to };
@@ -3568,6 +3584,7 @@
     // Premove vs the computer (parity with online): the instant our
     // turn starts, play the queued move if still legal (auto-queen),
     // else cancel it. Same 0.1s cost as online premoves.
+    if (!S.premoveOn) local.premove = null;
     if (local.kind === 'computer' && local.premove &&
         local.state.turn === local.playerColor && !local.over) {
       var pm = local.premove;
@@ -3740,10 +3757,11 @@
         var ms = local.clocksMs[state.turn];
         return ms != null && ms < 30000;
       },
-      // Vs Computer parity: plan/premove while it thinks. Pass & play
+      // Vs Computer parity when premove setting is on. Pass & play
       // is movable:'both' already, so no premove there.
-      premoveColor: (local.kind === 'computer' && !local.over &&
-        state.turn !== local.playerColor) ? local.playerColor : null,
+      premoveColor: (S.premoveOn && local.kind === 'computer' &&
+        !local.over && state.turn !== local.playerColor)
+        ? local.playerColor : null,
       premove: local.premove,
       onPremove: function (from, to) {
         local.premove = { from: from, to: to };
