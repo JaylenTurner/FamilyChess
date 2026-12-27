@@ -146,7 +146,7 @@
       close: '<path d="M6 6l12 12M18 6L6 18"/>',
       flip: '<path d="M7 4v13M7 4L4 7M7 4l3 3M17 20V7M17 20l3-3M17 20l-3-3"/>',
       clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
-      draw: '<path d="M7 12h10M7 8h10M7 16h10"/>',
+      draw: '<path d="M17 4L7 20"/><circle cx="8" cy="7" r="2.6"/><circle cx="16" cy="17" r="2.6"/>',
       flag: '<path d="M5 21V4"/><path d="M5 4h12l-2.5 4L17 12H5"/>',
       eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
       table: '<path d="M4 6h16M4 12h16M4 18h16"/>',
@@ -1149,7 +1149,10 @@
       (extra && extra.cls ? ' ' + extra.cls : '') + '" data-action="' +
       action + '"' + (extra && extra.attrs ? ' ' + extra.attrs : '') +
       (extra && extra.disabled ? ' disabled' : '') + '>' +
-      icon(iconName) + '<span>' + esc(label) + '</span></button>';
+      (iconName === 'draw'
+        ? '<span class="ctl-half" aria-hidden="true">½</span>'
+        : icon(iconName)) +
+      '<span>' + esc(label) + '</span></button>';
   }
 
   function playerBarHTML(name, sub, clockId, clockColor, capturedHTML) {
@@ -1194,6 +1197,8 @@
       toggleRow('confirm', 'Confirm moves', 'Preview first, then confirm. Instant under 0:30.', S.confirmMoves) +
       toggleRow('coords', 'Square labels', '', S.showCoords) +
       toggleRow('turn-sound', 'Your-turn sound', '', S.turnAlert) +
+      (S.local && S.local.kind === 'pass' && S.screen === 'local'
+        ? toggleRow('flip-pass', 'Flip each turn', '', S.local.flipPass) : '') +
       (S._flipHandler
         ? '<div class="btn-row"><button type="button" class="big-btn btn-secondary btn-block" id="settings-flip">Flip board</button></div>'
         : '');
@@ -1212,6 +1217,9 @@
             store('fc-coords', on ? 'on' : 'off');
             refreshBoard();
             paintHomeBoard();
+          } else if (key === 'flip-pass') {
+            if (S.local) { S.local.flipPass = on; S.options.flipPass = on;
+              S.orientationOverride = null; }
           } else if (key === 'turn-sound') {
             S.turnAlert = on;
             store('fc-turn-alert', on ? 'on' : 'off');
@@ -1495,7 +1503,6 @@
         '<button type="button" class="ctl-btn" data-action="replay-next"' +
         (idx >= total ? ' disabled' : '') + '><span style="font-size:1rem">▶</span><span>Next</span></button>' +
         ctlBtn('replay-flip', 'flip', 'Flip') +
-        ctlBtn('open-table', 'table', 'Moves') +
         '</div>',
       contextKey: 'replay:' + idx + ':' + replay.orientation,
       onConfirm: function () { /* watching only */ }
@@ -1780,9 +1787,7 @@
         return { name: names[id] || 'Family', w: r.w, l: r.l, d: r.d };
       }).sort(function (a, b) { return (b.w + b.l + b.d) - (a.w + a.l + a.d); });
 
-      var html = profileAnalyticsHTML(
-        { w: mine.wins, l: mine.losses, d: mine.draws }, vsRows,
-        data.myGames || null, me);
+      var html = '';
 
       // Merge duplicate names for display (two ACs, 2026-12-26).
       var byName = {};
@@ -1828,90 +1833,23 @@
           modesByPlayer[r.deviceId][r.mode || 'other'] = r;
         });
 
-        html += '<h3>Standings</h3>' +
-          '<div class="leaderboard">' +
-          ranked.map(function (p, idx) {
-            var mineRow = p.deviceId === me;
-            var mergedVs = {};
-            (p.ids || [p.deviceId]).forEach(function (pid) {
-              Object.keys(vsByPlayer[pid] || {}).forEach(function (id) {
-                var r0 = vsByPlayer[pid][id];
-                var acc = mergedVs[id] || { w: 0, l: 0, d: 0 };
-                acc.w += r0.w; acc.l += r0.l; acc.d += r0.d;
-                mergedVs[id] = acc;
-              });
-            });
-            var oppRows = Object.keys(mergedVs).map(function (id) {
-              var r = mergedVs[id];
-              return { name: names[id] || 'Family', w: r.w, l: r.l, d: r.d,
-                you: id === me };
-            }).sort(function (a, b) {
-              return (b.w + b.l + b.d) - (a.w + a.l + a.d);
-            });
-            var breakdown = oppRows.length
-              ? oppRows.map(function (r) {
-                  var n = r.w + r.l + r.d;
-                  return '<div class="lb-vs-row"><div class="lb-vs-head">' +
-                    '<span>vs ' + esc(r.name) + (r.you ? ' (you)' : '') + '</span>' +
-                    '<span class="lb-vs-score">' + esc(p.name) + ' ' + r.w +
-                    ' – ' + r.l + ' ' + esc(r.name) +
-                    (r.d ? ' · ' + r.d + (r.d === 1 ? ' draw' : ' draws') : '') +
-                    '</span></div>' +
-                    wdlBarHTML(r.w, r.d, r.l,
-                      p.name + ' against ' + r.name + ': ') +
-                    '<p class="vs-sub">' + n + (n === 1 ? ' game' : ' games') +
-                    ' · wins ' + pct(r.w, n) + '%</p></div>';
-                }).join('')
-              : '<p class="muted">No games against anyone yet.</p>';
-            var modeOrder = ['duel', 'koth', 'tournament', 'roundrobin'];
-            var myModes = {};
-            (p.ids || [p.deviceId]).forEach(function (pid) {
-              Object.keys(modesByPlayer[pid] || {}).forEach(function (m) {
-                var r0 = modesByPlayer[pid][m];
-                var acc = myModes[m] || { wins: 0, losses: 0, draws: 0, games: 0 };
-                acc.wins += r0.wins; acc.losses += r0.losses;
-                acc.draws += r0.draws; acc.games += r0.games;
-                myModes[m] = acc;
-              });
-            });
-            var modeRows = modeOrder.concat(
-              Object.keys(myModes).filter(function (m) {
-                return modeOrder.indexOf(m) === -1;
-              })).filter(function (m) { return myModes[m]; })
-              .map(function (m) {
-                var r = myModes[m];
-                var label = MODE_WORDS[m] || 'Other games';
-                return '<div class="lb-vs-row"><div class="lb-vs-head">' +
-                  '<span>' + esc(label) + '</span>' +
-                  '<span class="lb-vs-score">' + r.wins + 'W · ' + r.losses +
-                  'L · ' + r.draws + 'D</span></div>' +
-                  wdlBarHTML(r.wins, r.draws, r.losses,
-                    p.name + ' in ' + label + ': ') +
-                  '<p class="vs-sub">' + r.games +
-                  (r.games === 1 ? ' game' : ' games') +
-                  ' · wins ' + pct(r.wins, r.games) + '%</p></div>';
-              }).join('');
-            if (modeRows) {
-              breakdown += '<h4 class="lb-mode-head">By game mode</h4>' + modeRows;
-            }
-            return '<details class="lb-row' + (mineRow ? ' me' : '') + '">' +
-              '<summary class="lb-summary" aria-label="Show ' + esc(p.name) +
-              ' breakdown against each person">' +
-              '<span class="lb-rank">' + (idx + 1) + '</span>' +
-              '<span class="lb-name">' + esc(p.name) + (mineRow ? ' (you)' : '') +
-              '<span class="lb-chevron" aria-hidden="true">▾</span></span>' +
-              '<span class="lb-record">' + p.wins + 'W · ' + p.losses + 'L · ' +
-              p.draws + 'D</span>' +
-              '<span class="lb-games">' + p.games +
-              (p.games === 1 ? ' game' : ' games') + '</span>' +
-              '</summary>' +
-              '<div class="lb-breakdown">' + breakdown + '</div></details>';
-          }).join('') + '</div>';
+        html += '<div class="rec-label">Standings</div>' +
+          ranked.slice(0, 5).map(function (p, idx) {
+            return '<div class="rec-row' + (p.deviceId === me ? ' me' : '') +
+              '"><span class="rec-rank">' + (idx + 1) + '</span>' +
+              '<span class="rec-name">' + esc(p.name) +
+              (p.deviceId === me ? ' (you)' : '') + '</span>' +
+              '<span class="rec-score">' + p.wins + '–' + p.losses +
+              (p.draws ? '–' + p.draws : '') + '</span></div>';
+          }).join('');
       }
+      html += cleanRecordsHTML(vsRows.filter(function (r) {
+        return String(r.name || '').trim().toLowerCase() !== 'computer';
+      }));
 
       if (board.recent && board.recent.length) {
-        html += '<h3>Recent</h3><ul class="recent-list">' +
-          board.recent.map(function (g) {
+        html += '<div class="rec-label">Recent</div><ul class="recent-list">' +
+          board.recent.slice(0, 3).map(function (g) {
             var text = !g.winnerDevice
               ? esc(g.whiteName) + ' drew with ' + esc(g.blackName)
               : esc(g.winnerDevice === g.whiteDevice ? g.whiteName : g.blackName) +
@@ -1926,7 +1864,7 @@
 
       html += '<div class="profile-code-box"><p><strong>Your profile code:</strong> ' +
         '<span class="profile-code">' + esc(data.profileCode || '') + '</span></p>' +
-        '<p class="muted">New phone? Enter this code there to bring your record.</p>' +
+        '<p class="muted">New phone? Use this code there.</p>' +
         '<div class="join-row"><input class="text-input" id="claim-code" type="text" ' +
         'autocomplete="off" autocapitalize="characters" maxlength="12" ' +
         'placeholder="XXXX-XXXX" aria-label="Profile code">' +
@@ -1957,26 +1895,71 @@
     });
   }
 
-  function renderProfile() {
+  function renderProfile(tab) {
     S.screen = 'profile';
     S._flipHandler = null;
+    S._recordsTab = tab === 'daily' ? 'daily' : 'games';
     var profile = loadProfile();
     var rows = Object.keys(profile.opponents).map(function (k) {
       return profile.opponents[k];
+    }).filter(function (r) {
+      return String(r.name || '').trim().toLowerCase() !== 'computer';
     }).sort(function (a, b) {
       return (b.w + b.l + b.d) - (a.w + a.l + a.d) || b.last - a.last;
     });
     var tw = 0, tl = 0, td = 0;
     rows.forEach(function (r) { tw += r.w; tl += r.l; td += r.d; });
-    var body = profileAnalyticsHTML({ w: tw, l: tl, d: td }, rows, null, null);
-    appEl.innerHTML = '<div class="screen">' + topBarHTML('Records') +
-      '<div class="records-hero"><div class="records-wl" id="records-wl">' +
-      tw + '–' + tl + (td ? '–' + td : '') + '</div>' +
-      '<div class="records-caption">' + esc(S.name || 'You') +
-      ' · wins–losses' + (td ? '–draws' : '') + '</div></div>' +
-      '<div class="scroll-area"><div id="profile-body">' + body +
-      '</div></div></div>';
-    renderProfileCentral();
+    var daily = S._recordsTab === 'daily';
+    appEl.innerHTML = '<div class="screen records-screen">' +
+      topBarHTML('Records') +
+      '<div class="records-tabs" role="tablist">' +
+      '<button type="button" role="tab" aria-selected="' + !daily +
+      '" class="records-tab' + (!daily ? ' active' : '') +
+      '" data-action="records-tab" data-tab="games">Games</button>' +
+      '<button type="button" role="tab" aria-selected="' + daily +
+      '" class="records-tab' + (daily ? ' active' : '') +
+      '" data-action="records-tab" data-tab="daily">Daily</button></div>' +
+      (daily
+        ? '<div class="records-body" id="daily-boards-slot">' +
+          '<p class="center muted">Loading…</p></div>'
+        : '<div class="records-hero"><div class="records-wl" id="records-wl">' +
+          tw + '–' + tl + (td ? '–' + td : '') + '</div>' +
+          '<div class="records-caption">' + esc(S.name || 'You') +
+          ' · wins–losses</div></div>' +
+          '<div class="records-body" id="profile-body">' +
+          cleanRecordsHTML(rows) + '</div>') +
+      '</div>';
+    if (daily) {
+      var today = todayKey();
+      submitPendingDailyResult().then(function (sent) {
+        if (S.screen !== 'profile' || S._recordsTab !== 'daily') return;
+        if (sent && sent.ok && sent.date === today) {
+          paintDailyBoards(sent, today); return;
+        }
+        fetchDailyLeaderboard(today).then(function (data) {
+          if (S.screen === 'profile' && S._recordsTab === 'daily') {
+            paintDailyBoards(data, today);
+          }
+        });
+      });
+    } else {
+      renderProfileCentral();
+    }
+  }
+
+  // Clean v2 records: standings + head-to-head + recent, few words,
+  // capped rows so the screen never scrolls.
+  function cleanRecordsHTML(vsRows) {
+    var html = '';
+    if (vsRows && vsRows.length) {
+      html += '<div class="rec-label">Head-to-head</div>' +
+        vsRows.slice(0, 4).map(function (r) {
+          return '<div class="rec-row"><span>' + esc(r.name) + '</span>' +
+            '<span class="rec-score">' + r.w + '–' + r.l +
+            (r.d ? '–' + r.d : '') + '</span></div>';
+        }).join('');
+    }
+    return html || '<p class="center muted rec-empty">No family games yet.</p>';
   }
 
   function homeBoardHTML() {
@@ -3231,9 +3214,7 @@
       return capturedRowHTML(list, color === 'w' ? 'b' : 'w', diff);
     }
 
-    var sidePanel =
-      '<div class="panel-card"><h3>Moves</h3>' + moveListHTML(game.moves) + '</div>' +
-      modePanelHTML(state) +
+    var sidePanel = modePanelHTML(state) +
       '<div class="panel-card"><h3>Players</h3>' + playersListHTML(state) +
       '<div class="btn-row"><button type="button" class="big-btn btn-ghost" data-action="share-room">Share</button>' +
       '<button type="button" class="big-btn btn-ghost" data-action="leave-online">Leave</button></div></div>';
@@ -3371,9 +3352,7 @@
     */
     var banner = '';
 
-    var sidePanel =
-      (selected ? '<div class="panel-card"><h3>Moves</h3>' + moveListHTML(selected.moves) + '</div>' : '') +
-      modePanelHTML(state) +
+    var sidePanel = modePanelHTML(state) +
       '<div class="panel-card"><h3>Players</h3>' + playersListHTML(state) +
       '<div class="btn-row"><button type="button" class="big-btn btn-ghost" data-action="leave-online">Leave</button></div></div>';
     var controlsHTML = '<div class="ctl-row">' +
@@ -3716,9 +3695,7 @@
         capturedRowHTML(list, color === 'w' ? 'b' : 'w', diff));
     }
 
-    var sidePanel = '<div class="panel-card"><h3>Moves</h3>' +
-      moveListHTML(local.moves) + '</div>' +
-      (local.kind === 'pass'
+    var sidePanel = (local.kind === 'pass'
         ? '<label class="check-row"><input type="checkbox" id="flip-pass-toggle"' +
           (local.flipPass ? ' checked' : '') + '> Flip each turn</label>' : '');
     var controlsHTML = local.over
@@ -3726,7 +3703,6 @@
         ctlBtn('local-play-again', 'play', 'Rematch') +
         (local.kind === 'computer'
           ? ctlBtn('local-rematch-swap', 'flip', 'Swap') : '') +
-        ctlBtn('open-table', 'table', 'Moves') +
         ctlBtn('go-home', 'back', 'Home') + '</div>'
       : '<div class="ctl-row">' +
         ctlBtn('flip-board', 'flip', 'Flip') +
@@ -3734,7 +3710,6 @@
           ? ctlBtn('local-time-request', 'clock', 'Ask +2:00',
               { disabled: !!local.timeRequestBy }) : '') +
         ctlBtn('local-draw-offer', 'draw', 'Draw') +
-        ctlBtn('open-table', 'table', 'Moves') +
         ctlBtn('local-resign', 'flag', 'Resign', { cls: 'danger' }) +
         '</div>';
     var statusText = local.over ? ''
@@ -4857,6 +4832,10 @@
         if (S._flipHandler) S._flipHandler();
         break;
 
+      case 'records-tab':
+        renderProfile(btn.dataset.tab);
+        break;
+
       case 'open-profile':
         readNameInput();
         closeSheet();
@@ -4995,11 +4974,11 @@
 
       case 'open-daily-leaderboard':
         readNameInput();
-        renderDailyLeaderboard();
+        renderProfile('daily');
         break;
 
       case 'refresh-daily-leaderboard':
-        renderDailyLeaderboard();
+        renderProfile('daily');
         break;
 
       case 'submit-daily-name': {

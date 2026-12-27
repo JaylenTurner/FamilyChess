@@ -34,6 +34,15 @@ function assert(cond, label) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Computer wins never count (Jaylen, 2026-12-26).
+const db = require(path.join(__dirname, '..', 'server', 'db.js'));
+assert(db.isRecordableGame({ mode: 'duel', whiteName: 'Jaylen', blackName: 'AC' }) === true,
+  'family game is recordable');
+assert(db.isRecordableGame({ mode: 'computer', whiteName: 'Jaylen', blackName: 'Computer' }) === false,
+  'computer-mode game never records');
+assert(db.isRecordableGame({ mode: 'duel', whiteName: 'Computer', blackName: 'Jaylen' }) === false,
+  'game vs Computer never records');
+
 class Client {
   constructor(name) {
     this.name = name;

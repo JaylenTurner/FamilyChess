@@ -649,3 +649,30 @@ p { margin: 0.4em 0; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* Records v2 clean + tabs (Jaylen 2026-12-26): one phone screen, no scroll */
+.records-screen { overflow: hidden; }
+.records-tabs { display: flex; gap: 6px; margin: 4px 20px 8px; padding: 4px;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 999px; flex: none; }
+.records-tab { flex: 1; border: 0; background: transparent; color: var(--dim);
+  font: inherit; font-weight: 700; padding: 9px 0; border-radius: 999px;
+  touch-action: manipulation; }
+.records-tab.active { background: var(--accent); color: #fff; }
+.records-body { flex: 1; min-height: 0; overflow: hidden;
+  padding: 2px 20px 14px; }
+.rec-label { font-size: .72rem; font-weight: 800; letter-spacing: .08em;
+  text-transform: uppercase; color: var(--dim); margin: 12px 0 4px; }
+.rec-row { display: flex; align-items: baseline; gap: 10px;
+  padding: 9px 2px; border-bottom: 1px solid var(--border); font-weight: 600; }
+.rec-row.me { color: var(--accent); }
+.rec-rank { color: var(--dim); width: 1.2em; text-align: right;
+  font-variant-numeric: tabular-nums; }
+.rec-name { flex: 1; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.rec-score { margin-left: auto; font-variant-numeric: tabular-nums; }
+.rec-empty { margin-top: 28px; }
+.records-body .recent-list { margin: 0; padding: 0; list-style: none; }
+.records-body .profile-code-box { margin-top: 12px; }
+.records-body .daily-board h3 { margin: 10px 0 4px; }
+.ctl-half { font-size: 1.35rem; font-weight: 700; line-height: 1; }

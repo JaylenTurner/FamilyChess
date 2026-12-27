@@ -113,7 +113,19 @@ async function upsertPlayer(deviceId, name) {
 
 // Record one finished game. Fire-and-forget from the game server;
 // a DB hiccup must never break a live game.
+// Computer wins never count (Jaylen, 2026-12-26): vs-Computer is
+// local-only and must never enter the record book or leaderboards.
+function isRecordableGame(rec) {
+  if (!rec) return false;
+  const mode = String(rec.mode || '').toLowerCase();
+  if (mode === 'computer' || mode === 'local') return false;
+  const names = [rec.whiteName, rec.blackName].map(
+    (n) => String(n || '').trim().toLowerCase());
+  return !names.includes('computer');
+}
+
 async function recordGame(rec) {
+  if (!isRecordableGame(rec)) return false;
   if (!sql) return false;
   try {
     if (!(await ensureSchema())) return false;
@@ -148,18 +160,28 @@ async function leaderboard() {
       COUNT(g.id) AS games
     FROM players p
     LEFT JOIN games g
-      ON g.white_device = p.device_id OR g.black_device = p.device_id
+      ON (g.white_device = p.device_id OR g.black_device = p.device_id)
+     AND g.mode <> 'computer'
+     AND lower(g.white_name) <> 'computer'
+     AND lower(g.black_name) <> 'computer'
     GROUP BY p.device_id, p.name
     ORDER BY wins DESC, games DESC`;
   const headToHead = await sql`
     SELECT white_device, black_device, winner_device, COUNT(*) AS n
     FROM games
     WHERE white_device IS NOT NULL AND black_device IS NOT NULL
+      AND mode <> 'computer'
+      AND lower(white_name) <> 'computer'
+      AND lower(black_name) <> 'computer'
     GROUP BY white_device, black_device, winner_device`;
   const recent = await sql`
     SELECT id, white_name, black_name, winner_device, white_device, black_device,
            result, reason, mode, played_at
-    FROM games ORDER BY played_at DESC LIMIT 15`;
+    FROM games
+    WHERE mode <> 'computer'
+      AND lower(white_name) <> 'computer'
+      AND lower(black_name) <> 'computer'
+    ORDER BY played_at DESC LIMIT 15`;
   // Additive (2026-12-15): per-player record in each game mode
   // (duel/koth/tournament/roundrobin), so the leaderboard dropdown can
   // show who has won how many of each. Older clients ignore it.
@@ -174,7 +196,10 @@ async function leaderboard() {
         COUNT(g.id) AS games
       FROM players p
       JOIN games g
-        ON g.white_device = p.device_id OR g.black_device = p.device_id
+        ON (g.white_device = p.device_id OR g.black_device = p.device_id)
+       AND g.mode <> 'computer'
+       AND lower(g.white_name) <> 'computer'
+       AND lower(g.black_name) <> 'computer'
       GROUP BY p.device_id, g.mode`;
     modeStats = rows.map((r) => ({
       deviceId: r.device_id, mode: r.mode,
@@ -220,7 +245,10 @@ async function profileFor(deviceId, name) {
              winner_device, result, reason, mode, played_at,
              COALESCE(jsonb_array_length(moves), 0) AS move_count
       FROM games
-      WHERE white_device = ${deviceId} OR black_device = ${deviceId}
+      WHERE (white_device = ${deviceId} OR black_device = ${deviceId})
+        AND mode <> 'computer'
+        AND lower(white_name) <> 'computer'
+        AND lower(black_name) <> 'computer'
       ORDER BY played_at DESC, id DESC
       LIMIT 500`;
     myGames = rows.map((g) => ({
@@ -390,6 +418,7 @@ module.exports = {
   ensureSchema,
   upsertPlayer,
   recordGame,
+  isRecordableGame,
   leaderboard,
   profileFor,
   claimProfile,
