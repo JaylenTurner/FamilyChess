@@ -155,6 +155,12 @@
       title: "Legal's Mate",
       hint: 'The bishop already guards the king. A knight jump finishes the trap.'
     },
+    {
+      fen: '2k5/1p6/B1P5/8/5B2/8/8/3RK3 w - - 0 1',
+      type: 'mate1', mateIn: 1, phase: 'middlegame',
+      title: "Boden's Mate",
+      hint: 'Two bishops criss-cross. Take the pawn beside the king — every escape is covered.'
+    },
 
     // ------------------------------------------------------ mate in 2 --
     {
@@ -229,6 +235,12 @@
       type: 'mate2', mateIn: 2, phase: 'endgame',
       title: 'Rook and King Teamwork',
       hint: 'Your king already covers the escape squares. Drive the king to the corner, then mate with the rook.'
+    },
+    {
+      fen: '5r1k/6pp/7N/3Q4/8/8/8/6K1 w - - 0 1',
+      type: 'mate2', mateIn: 2, phase: 'middlegame',
+      title: 'The Smothered Finish',
+      hint: 'Offer the queen in the corner. When the rook takes her, the knight mates a king boxed in by its own pieces.'
     },
 
     // ------------------------------------------------------ mate in 3 --
@@ -377,6 +389,17 @@
       solution: [
         { from: 'd4', to: 'd5' }, { from: 'c6', to: 'b8' },
         { from: 'd5', to: 'e6' }
+      ]
+    },
+    {
+      fen: 'r1bqkb1r/pppp1ppp/2n1pn2/6B1/4P3/5N2/PPPP1PPP/RN1QKB1R w KQkq - 0 1',
+      type: 'win-material', phase: 'opening',
+      title: 'Pin and Push',
+      hint: 'Your bishop pins the knight to the queen. Push the pawn at the knight — if it runs, the queen is exposed.',
+      goal: 'Win the queen for a bishop', gain: 6,
+      solution: [
+        { from: 'e4', to: 'e5' }, { from: 'f6', to: 'd5' },
+        { from: 'g5', to: 'd8' }
       ]
     }
   ];
