@@ -162,6 +162,13 @@
       hint: 'Two bishops criss-cross. Take the pawn beside the king — every escape is covered.'
     },
 
+    {
+      fen: '7k/6pp/4B1P1/8/8/8/8/6KR w - - 0 1',
+      type: 'mate1', mateIn: 1, phase: 'endgame',
+      title: "Greco's Mate",
+      hint: 'Your bishop covers the escape square and your pawn guards the corner. Send the rook straight up the edge.'
+    },
+
     // ------------------------------------------------------ mate in 2 --
     {
       fen: 'r5k1/5ppp/8/8/8/8/3Q1PPP/3R2K1 w - - 0 1',
@@ -241,6 +248,14 @@
       type: 'mate2', mateIn: 2, phase: 'middlegame',
       title: 'The Smothered Finish',
       hint: 'Offer the queen in the corner. When the rook takes her, the knight mates a king boxed in by its own pieces.'
+    },
+
+    {
+      fen: 'r3k3/p1pp1p2/1P6/7Q/2B5/8/8/4K3 w - - 0 1',
+      type: 'mate2', mateIn: 2, phase: 'middlegame',
+      title: 'Max Lange Mate',
+      hint: 'Take the pawn beside the king with your queen — your bishop guards her. Then send her to the back rank.',
+      daily: '2026-12-29'
     },
 
     // ------------------------------------------------------ mate in 3 --
@@ -400,6 +415,18 @@
       solution: [
         { from: 'e4', to: 'e5' }, { from: 'f6', to: 'd5' },
         { from: 'g5', to: 'd8' }
+      ]
+    },
+    {
+      fen: 'r1bqkb1r/ppp2ppp/2n5/3np1N1/2B5/8/PPPP1PPP/RNBQK2R w KQkq - 0 1',
+      type: 'win-material', phase: 'opening',
+      title: 'The Fried Liver',
+      hint: 'Sacrifice the knight on f7 to drag the king into the open. Then check with the queen and collect the knight in the centre.',
+      goal: 'Win a pawn and attack the king', gain: 1,
+      solution: [
+        { from: 'g5', to: 'f7' }, { from: 'e8', to: 'f7' },
+        { from: 'd1', to: 'f3' }, { from: 'f7', to: 'e6' },
+        { from: 'f3', to: 'd5' }
       ]
     }
   ];
