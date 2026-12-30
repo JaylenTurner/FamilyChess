@@ -168,6 +168,12 @@
       title: "Greco's Mate",
       hint: 'Your bishop covers the escape square and your pawn guards the corner. Send the rook straight up the edge.'
     },
+    {
+      fen: '7k/7p/6P1/8/8/8/8/4K2Q w - - 0 1',
+      type: 'mate1', mateIn: 1, phase: 'middlegame',
+      title: "Damiano's Mate",
+      hint: 'Your pawn guards the square beside the king. The queen can safely take the pawn there.'
+    },
 
     // ------------------------------------------------------ mate in 2 --
     {
@@ -256,6 +262,12 @@
       title: 'Max Lange Mate',
       hint: 'Take the pawn beside the king with your queen — your bishop guards her. Then send her to the back rank.',
       daily: '2026-12-29'
+    },
+    {
+      fen: '5rk1/5ppp/8/8/6N1/2B5/8/4K1Q1 w - - 0 1',
+      type: 'mate2', mateIn: 2, phase: 'middlegame',
+      title: 'The Knight Opens the Door',
+      hint: 'Check with the knight. However Black answers, the queen lands on g7 next, guarded by the bishop.'
     },
 
     // ------------------------------------------------------ mate in 3 --
@@ -428,6 +440,18 @@
         { from: 'd1', to: 'f3' }, { from: 'f7', to: 'e6' },
         { from: 'f3', to: 'd5' }
       ]
+    },
+    {
+      fen: '1k6/1P6/B7/8/8/8/8/4K2R w - - 0 1',
+      type: 'win-material', phase: 'endgame',
+      title: 'The Decoy',
+      hint: 'The king is guarding the promotion square. Check him away with the rook, then crown the pawn.',
+      goal: 'Promote the pawn', gain: 8,
+      solution: [
+        { from: 'h1', to: 'h8' }, { from: 'b8', to: 'a7' },
+        { from: 'b7', to: 'b8', promotion: 'q' }
+      ],
+      daily: '2026-12-30'
     }
   ];
 });
