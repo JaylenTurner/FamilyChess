@@ -437,6 +437,15 @@ p { margin: 0.4em 0; }
 .square.premove-sq { background-image: linear-gradient(rgba(196,60,44,0.38), rgba(196,60,44,0.38)); }
 .square.check { background-image: linear-gradient(rgba(196,60,44,0.35), rgba(196,60,44,0.35)); box-shadow: inset 0 0 0 3px var(--danger); }
 .square.hint-sq, .square.drag-over { box-shadow: inset 0 0 0 3px var(--accent); }
+/* Double-tap red mark (Jaylen, 2026-12-31): strong translucent red
+   over any board theme; piece, dots and rings render above it.
+   Border yields to selected/check/hint outlines. No pulsating. */
+.square.red-highlight {
+  background-image: linear-gradient(rgba(220,38,38,0.55), rgba(220,38,38,0.55));
+}
+.square.red-highlight:not(.selected):not(.preview-from):not(.preview-to):not(.check):not(.hint-sq):not(.drag-over) {
+  box-shadow: inset 0 0 0 3px rgba(185,28,28,0.9);
+}
 .square.drag-origin .piece { opacity: 0.35; }
 .piece { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; pointer-events: none; }
 .board-img { width: 92%; height: 92%; filter: drop-shadow(0 2px 2px rgba(0,0,0,0.35)); pointer-events: none; }

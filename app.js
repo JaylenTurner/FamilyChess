@@ -382,6 +382,7 @@
     current: null,       // options from the latest mountBoard() call
     selected: null,      // square tapped first
     preview: null,       // { from, to, move, choices, stateAfter, san }
+    highlights: {},      // sq -> true, red marks from double-tap (local only)
     contextKey: null,    // changes when the position changes
     gameKey: null        // same game across positions (selection survives)
   };
@@ -389,6 +390,56 @@
   function clearBoardTaps() {
     boardUI.selected = null;
     boardUI.preview = null;
+  }
+
+  /* Double-tap a square to mark it red (Jaylen, 2026-12-31).
+     Local only — never sent to the opponent or the server.
+     Marks clear whenever the position changes (a move by either
+     side) or a different game/board mounts, so they never go stale.
+     When a move preview is pending, double-tap still CONFIRMS it
+     (2026-12-25) — highlighting only happens with no preview up. */
+  var lastHighlightTap = { sq: null, at: 0 };
+
+  function clearHighlights() {
+    boardUI.highlights = {};
+    lastHighlightTap = { sq: null, at: 0 };
+  }
+
+  function toggleHighlight(sq) {
+    if (boardUI.highlights[sq]) delete boardUI.highlights[sq];
+    else boardUI.highlights[sq] = true;
+    refreshBoard();
+  }
+
+  // A plain tap (not a drag, no preview pending) goes through here.
+  // First tap runs the normal tap logic (select / deselect / etc.);
+  // a second tap on the same square within 400ms toggles its red
+  // highlight INSTEAD of running tap logic again, so selection is
+  // left exactly as the first tap left it. A tap that previews,
+  // plays, or premoves a move never counts as the first tap — the
+  // next tap can't accidentally highlight instead of confirming.
+  function handlePlainTap(sq, normalTap) {
+    var now = Date.now();
+    if (lastHighlightTap.sq === sq && now - lastHighlightTap.at < 400 &&
+        !boardUI.preview) {
+      lastHighlightTap = { sq: null, at: 0 };
+      toggleHighlight(sq);
+      return;
+    }
+    var opts = boardUI.current;
+    var premoveKey = opts && opts.premove
+      ? opts.premove.from + '-' + opts.premove.to : null;
+    var willAct = boardUI.selected != null && sq !== boardUI.selected &&
+      !!legalDestMap(boardUI.selected)[sq];
+    var beforeContext = boardUI.contextKey;
+    normalTap();
+    var afterOpts = boardUI.current;
+    var afterPremoveKey = afterOpts && afterOpts.premove
+      ? afterOpts.premove.from + '-' + afterOpts.premove.to : null;
+    var acted = willAct || !!boardUI.preview ||
+      boardUI.contextKey !== beforeContext ||
+      afterPremoveKey !== premoveKey;
+    lastHighlightTap = acted ? { sq: null, at: 0 } : { sq: sq, at: now };
   }
 
   /* Step through previous moves in a live game (Jaylen, 2026-12-25).
@@ -555,15 +606,18 @@
       boardUI.gameKey = gameKey;
       boardUI.contextKey = opts.contextKey;
       clearBoardTaps();
+      clearHighlights();
       if (dragState.active) { endDragCleanup(); dragState.dragging = false; }
     } else if (opts.contextKey !== boardUI.contextKey) {
       // Same game, new position (opponent/computer just moved).
+      // Red marks described the old position: clear them.
       // Preview never survives, but a selected or held piece does —
       // Jaylen, 2026-12-25: pick a piece up on their turn, drop it
       // when yours starts. It only survives if that square still
       // holds a piece you may move/premove with.
       boardUI.contextKey = opts.contextKey;
       boardUI.preview = null;
+      clearHighlights();
       if (isBrowsingHistory()) {
         boardUI.selected = null;
       } else if (boardUI.selected != null && !draggableSq(boardUI.selected)) {
@@ -647,6 +701,7 @@
           label += ', empty';
         }
         if (legalDests[sq]) label += ', you can move here';
+        if (boardUI.highlights[sq]) label += ', highlighted red';
         btn.setAttribute('aria-label', label);
 
         if (boardUI.selected === sq && !browsing) btn.classList.add('selected');
@@ -667,6 +722,7 @@
         if (boardUI.preview && boardUI.preview.from === sq) btn.classList.add('preview-from');
         if (boardUI.preview && boardUI.preview.to === sq) btn.classList.add('preview-to');
         if (sq === checkSq) btn.classList.add('check');
+        if (boardUI.highlights[sq]) btn.classList.add('red-highlight');
         if (opts.hintSq === sq && !boardUI.preview) btn.classList.add('hint-sq');
 
         var inner = '';
@@ -685,7 +741,7 @@
           // A pointer gesture already handled this tap/drag (see below);
           // keyboard clicks have no pointer gesture and pass through.
           if (dragState.suppressClickUntil > Date.now()) return;
-          onSquareTap(sq);
+          handlePlainTap(sq, function () { onSquareTap(sq); });
         });
         btn.addEventListener('pointerdown', function (e) { onSquarePointerDown(e, sq); });
         board.appendChild(btn);
@@ -873,6 +929,7 @@
       if (dx * dx + dy * dy < 64) return; // under 8px: still a tap
       if (!draggableSq(dragState.fromSq)) return;
       dragState.dragging = true;
+      lastHighlightTap = { sq: null, at: 0 }; // a drag is not a tap
       var origin = squareEl(dragState.fromSq);
       var img = origin && origin.querySelector('.board-img');
       if (origin) origin.classList.add('drag-origin');
@@ -937,11 +994,11 @@
       }
     } else if (!draggableSq(fromSq)) {
       // Plain tap on a destination/empty/opponent square.
-      onSquareTap(fromSq);
+      handlePlainTap(fromSq, function () { onSquareTap(fromSq); });
     } else {
       // Plain tap on your own piece: selected on press; redraw so the
       // hand-painted dots become the real ones.
-      refreshBoard();
+      handlePlainTap(fromSq, refreshBoard);
     }
   }
 
@@ -2408,6 +2465,9 @@
       '<h3>No accidental moves</h3>' +
       '<p>Tap a piece to see its dots, then tap a dotted square — or just drag the piece there — to preview the move, then tap the big green ' +
       '<strong>Confirm Move</strong> button. Nothing counts until you confirm. Fat fingers welcome.</p>' +
+      '<p><strong>Double-tap any square</strong> to mark it red — double-tap again to unmark. ' +
+      'Marks are just for you, and they clear when a move is played. ' +
+      'While a move is previewing, double-tapping the board still confirms it.</p>' +
       '<h3>Plan on their turn (advanced)</h3>' +
       '<p>Turn on <strong>Premove</strong> in board settings first. Then you can tap or pick up your pieces while you wait, to see where they can go. ' +
       'Drop a piece on a dotted square to <strong>premove</strong> — it plays the instant your turn starts. ' +
