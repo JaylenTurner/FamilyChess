@@ -175,6 +175,13 @@
       hint: 'Your pawn guards the square beside the king. The queen can safely take the pawn there.'
     },
 
+    {
+      fen: 'k7/8/2N5/8/8/8/8/1R4K1 w - - 0 1',
+      type: 'mate1', mateIn: 1, phase: 'endgame',
+      title: 'Arabian Mate',
+      hint: 'Your knight guards both escape squares. Bring the rook right beside the king.'
+    },
+
     // ------------------------------------------------------ mate in 2 --
     {
       fen: 'r5k1/5ppp/8/8/8/8/3Q1PPP/3R2K1 w - - 0 1',
@@ -317,6 +324,19 @@
       ]
     },
 
+    {
+      fen: '5rk1/pp3Npp/2p5/3Q4/8/1B6/5PPP/6K1 w - - 0 1',
+      type: 'mate3', mateIn: 3, phase: 'middlegame',
+      title: "Philidor's Legacy",
+      hint: 'Jump the knight beside the king — it uncovers the bishop for a double check. Then offer the queen in the corner.',
+      solution: [
+        { from: 'f7', to: 'h6' }, { from: 'g8', to: 'h8' },
+        { from: 'd5', to: 'g8' }, { from: 'f8', to: 'g8' },
+        { from: 'h6', to: 'f7' }
+      ],
+      daily: '2026-12-31'
+    },
+
     // ------------------------------------------------- win material --
     {
       fen: 'r3k3/pp3ppp/8/1N6/8/8/PP3PPP/4K3 w - - 0 1',
@@ -452,6 +472,20 @@
         { from: 'b7', to: 'b8', promotion: 'q' }
       ],
       daily: '2026-12-30'
+    },
+    {
+      fen: 'r1bq1rk1/ppp2ppp/2np1n2/4p3/1bP1P3/2NP1N2/PPB2PPP/R1BQ1RK1 w - - 0 1',
+      type: 'win-material', phase: 'opening',
+      title: "Noah's Ark Trap",
+      hint: 'Chase the bishop with pawns, one step at a time. The last pawn push leaves it nowhere safe to run.',
+      goal: 'Trap and win the bishop', gain: 3,
+      solution: [
+        { from: 'a2', to: 'a3' }, { from: 'b4', to: 'a5' },
+        { from: 'b2', to: 'b4' }, { from: 'a5', to: 'b6' },
+        { from: 'c4', to: 'c5' }, { from: 'a7', to: 'a6' },
+        { from: 'c5', to: 'b6' }
+      ]
     }
+
   ];
 });
