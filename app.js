@@ -383,6 +383,7 @@
     selected: null,      // square tapped first
     preview: null,       // { from, to, move, choices, stateAfter, san }
     highlights: {},      // sq -> true, red marks from double-tap (local only)
+    arrows: [],          // [{from,to}] green arrows, long-press-drag (local only)
     contextKey: null,    // changes when the position changes
     gameKey: null        // same game across positions (selection survives)
   };
@@ -400,9 +401,96 @@
      (2026-12-25) — highlighting only happens with no preview up. */
   var lastHighlightTap = { sq: null, at: 0 };
 
+  /* Piece arrows (Jaylen, 2026-12-31): press and hold a square
+     ~450ms until it lights green, drag to the target, release.
+     Repeating the same start/end erases that arrow. Local only,
+     clear on any move / new game, same as red highlights.
+     A quick drag still moves the piece — moving before the hold
+     timer fires cancels arrow mode. While a move preview is up,
+     long-press does nothing (double-tap confirm owns that state). */
+  var arrowGesture = {
+    timer: null, active: false, cancelled: false,
+    fromSq: null, overSq: null, viewX: 0, viewY: 0
+  };
+
   function clearHighlights() {
     boardUI.highlights = {};
+    boardUI.arrows = [];
     lastHighlightTap = { sq: null, at: 0 };
+    if (arrowGesture.timer) { clearTimeout(arrowGesture.timer); arrowGesture.timer = null; }
+    if (arrowGesture.active) arrowGesture.cancelled = true; // move landed mid-draw
+    arrowGesture.active = false;
+  }
+
+  // Display-grid center of a square in the 800x800 arrow layer.
+  function squareCenterPt(sq, orientation) {
+    var rank = Math.floor(sq / 8), file = sq % 8;
+    var col = orientation === 'w' ? file : 7 - file;
+    var row = orientation === 'w' ? 7 - rank : rank;
+    return { x: col * 100 + 50, y: row * 100 + 50 };
+  }
+
+  function arrowShapesSVG(fromPt, toPt, cls) {
+    var dx = toPt.x - fromPt.x, dy = toPt.y - fromPt.y;
+    var len = Math.sqrt(dx * dx + dy * dy);
+    if (len < 12) {
+      return '<circle class="arrow-dot ' + cls + '" cx="' + fromPt.x +
+        '" cy="' + fromPt.y + '" r="17"/>';
+    }
+    var ux = dx / len, uy = dy / len;
+    var headLen = 44, headHalf = 25;
+    var baseX = toPt.x - ux * headLen, baseY = toPt.y - uy * headLen;
+    var lineEndX = toPt.x - ux * (headLen - 6), lineEndY = toPt.y - uy * (headLen - 6);
+    return '<line class="arrow-line ' + cls + '" x1="' + fromPt.x + '" y1="' + fromPt.y +
+      '" x2="' + lineEndX + '" y2="' + lineEndY + '"/>' +
+      '<polygon class="arrow-head ' + cls + '" points="' +
+      toPt.x + ',' + toPt.y + ' ' +
+      (baseX - uy * headHalf) + ',' + (baseY + ux * headHalf) + ' ' +
+      (baseX + uy * headHalf) + ',' + (baseY - ux * headHalf) + '"/>';
+  }
+
+  function arrowLayerInner(orientation) {
+    var inner = '';
+    boardUI.arrows.forEach(function (a) {
+      inner += arrowShapesSVG(squareCenterPt(a.from, orientation),
+        squareCenterPt(a.to, orientation), '');
+    });
+    if (arrowGesture.active) {
+      inner += arrowShapesSVG(squareCenterPt(arrowGesture.fromSq, orientation),
+        { x: arrowGesture.viewX, y: arrowGesture.viewY }, 'arrow-preview');
+    }
+    return inner;
+  }
+
+  // (Re)paint the arrow overlay on the board currently in the DOM,
+  // without a full redraw — a redraw mid-press can cancel the
+  // pointer gesture (see onSquarePointerDown).
+  function paintArrowLayer() {
+    var board = boardUI.slot && boardUI.slot.querySelector('.board');
+    if (!board) return;
+    var orientation = (boardUI.current && boardUI.current.orientation) || 'w';
+    var inner = arrowLayerInner(orientation);
+    var svg = board.querySelector('.arrow-layer');
+    if (!inner) { if (svg) svg.remove(); return; }
+    if (!svg) {
+      svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('class', 'arrow-layer');
+      svg.setAttribute('viewBox', '0 0 800 800');
+      svg.setAttribute('aria-hidden', 'true');
+      board.appendChild(svg);
+    }
+    svg.innerHTML = inner;
+  }
+
+  function toggleArrow(fromSq, toSq) {
+    var kept = boardUI.arrows.filter(function (a) {
+      return !(a.from === fromSq && a.to === toSq);
+    });
+    if (kept.length === boardUI.arrows.length) {
+      boardUI.arrows.push({ from: fromSq, to: toSq });
+    } else {
+      boardUI.arrows = kept; // same pair again: erase
+    }
   }
 
   function toggleHighlight(sq) {
@@ -723,6 +811,7 @@
         if (boardUI.preview && boardUI.preview.to === sq) btn.classList.add('preview-to');
         if (sq === checkSq) btn.classList.add('check');
         if (boardUI.highlights[sq]) btn.classList.add('red-highlight');
+        if (arrowGesture.active && arrowGesture.fromSq === sq) btn.classList.add('arrow-start');
         if (opts.hintSq === sq && !boardUI.preview) btn.classList.add('hint-sq');
 
         var inner = '';
@@ -747,6 +836,18 @@
         board.appendChild(btn);
       });
     });
+
+    // Long-press must not pop a context menu / callout on the board.
+    board.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+    var arrowInner = arrowLayerInner(orientation);
+    if (arrowInner) {
+      var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('class', 'arrow-layer');
+      svg.setAttribute('viewBox', '0 0 800 800');
+      svg.setAttribute('aria-hidden', 'true');
+      svg.innerHTML = arrowInner;
+      board.appendChild(svg);
+    }
 
     boardUI.slot.innerHTML = '';
     boardUI.slot.appendChild(board);
@@ -916,6 +1017,25 @@
       boardUI.selected = sq;
       paintSelection(sq);
     }
+    // Long-press arms arrow mode. Moving first (quick drag) cancels
+    // it in onDragMove; releasing first cancels it in endDragCleanup.
+    arrowGesture.cancelled = false;
+    arrowGesture.fromSq = sq;
+    arrowGesture.overSq = sq;
+    if (arrowGesture.timer) clearTimeout(arrowGesture.timer);
+    arrowGesture.timer = setTimeout(function () {
+      arrowGesture.timer = null;
+      if (!dragState.active || dragState.dragging) return;
+      arrowGesture.active = true;
+      var orientation = (boardUI.current && boardUI.current.orientation) || 'w';
+      var c = squareCenterPt(sq, orientation);
+      arrowGesture.viewX = c.x;
+      arrowGesture.viewY = c.y;
+      var btn = squareEl(sq);
+      if (btn) btn.classList.add('arrow-start');
+      paintArrowLayer();
+      try { if (navigator.vibrate) navigator.vibrate(15); } catch (err) { /* bonus */ }
+    }, 450);
     window.addEventListener('pointermove', onDragMove, { passive: false });
     window.addEventListener('pointerup', onDragEnd);
     window.addEventListener('pointercancel', onDragCancel);
@@ -923,10 +1043,35 @@
 
   function onDragMove(e) {
     if (!dragState.active) return;
+    if (arrowGesture.active) {
+      // Arrow drag: preview follows the finger, page never scrolls
+      // (squares are touch-action:none, and we preventDefault here).
+      e.preventDefault();
+      var board = boardUI.slot && boardUI.slot.querySelector('.board');
+      var rect = board && board.getBoundingClientRect();
+      var underA = document.elementFromPoint(e.clientX, e.clientY);
+      var btnA = underA && underA.closest ? underA.closest('.square') : null;
+      arrowGesture.overSq = btnA ? Number(btnA.dataset.sq) : null;
+      if (rect && rect.width > 0) {
+        arrowGesture.viewX = Math.max(0, Math.min(800,
+          (e.clientX - rect.left) / rect.width * 800));
+        arrowGesture.viewY = Math.max(0, Math.min(800,
+          (e.clientY - rect.top) / rect.height * 800));
+      } else if (arrowGesture.overSq != null) {
+        var orientation = (boardUI.current && boardUI.current.orientation) || 'w';
+        var c = squareCenterPt(arrowGesture.overSq, orientation);
+        arrowGesture.viewX = c.x;
+        arrowGesture.viewY = c.y;
+      }
+      paintArrowLayer();
+      return;
+    }
     if (!dragState.dragging) {
       var dx = e.clientX - dragState.startX;
       var dy = e.clientY - dragState.startY;
       if (dx * dx + dy * dy < 64) return; // under 8px: still a tap
+      // Moved before the hold timer: quick drag/tap, not an arrow.
+      if (arrowGesture.timer) { clearTimeout(arrowGesture.timer); arrowGesture.timer = null; }
       if (!draggableSq(dragState.fromSq)) return;
       dragState.dragging = true;
       lastHighlightTap = { sq: null, at: 0 }; // a drag is not a tap
@@ -962,6 +1107,7 @@
   }
 
   function endDragCleanup() {
+    if (arrowGesture.timer) { clearTimeout(arrowGesture.timer); arrowGesture.timer = null; }
     window.removeEventListener('pointermove', onDragMove);
     window.removeEventListener('pointerup', onDragEnd);
     window.removeEventListener('pointercancel', onDragCancel);
@@ -977,6 +1123,26 @@
 
   function onDragEnd(e) {
     if (!dragState.active) return;
+    if (arrowGesture.active || arrowGesture.cancelled) {
+      // Arrow release: draw/erase, never a move or a tap. Releasing
+      // on the start square (or off-board) cancels with no arrow.
+      var wasActive = arrowGesture.active;
+      var arrowFrom = arrowGesture.fromSq;
+      var underArrow = document.elementFromPoint(e.clientX, e.clientY);
+      var btnArrow = underArrow && underArrow.closest
+        ? underArrow.closest('.square') : null;
+      var arrowTo = btnArrow ? Number(btnArrow.dataset.sq) : null;
+      arrowGesture.active = false;
+      arrowGesture.cancelled = false;
+      endDragCleanup();
+      dragState.dragging = false;
+      lastHighlightTap = { sq: null, at: 0 };
+      if (wasActive && arrowTo != null && arrowTo !== arrowFrom) {
+        toggleArrow(arrowFrom, arrowTo);
+      }
+      refreshBoard();
+      return;
+    }
     var wasDragging = dragState.dragging;
     var fromSq = dragState.fromSq;
     var under = document.elementFromPoint(e.clientX, e.clientY);
@@ -1004,9 +1170,13 @@
 
   function onDragCancel() {
     if (!dragState.active) return;
+    var wasArrow = arrowGesture.active;
+    arrowGesture.active = false;
+    arrowGesture.cancelled = false;
     endDragCleanup();
     dragState.dragging = false;
     refreshBoard();
+    void wasArrow;
   }
 
   function startPreview(destMoves) {
@@ -2468,6 +2638,9 @@
       '<p><strong>Double-tap any square</strong> to mark it red — double-tap again to unmark. ' +
       'Marks are just for you, and they clear when a move is played. ' +
       'While a move is previewing, double-tapping the board still confirms it.</p>' +
+      '<p><strong>Press and hold a square</strong> until it lights green, then drag to another ' +
+      'square and let go to draw an arrow. Do the same arrow again to erase it. ' +
+      'Arrows are just for you too, and clear when a move is played.</p>' +
       '<h3>Plan on their turn (advanced)</h3>' +
       '<p>Turn on <strong>Premove</strong> in board settings first. Then you can tap or pick up your pieces while you wait, to see where they can go. ' +
       'Drop a piece on a dotted square to <strong>premove</strong> — it plays the instant your turn starts. ' +
