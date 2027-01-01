@@ -485,7 +485,30 @@
         { from: 'c4', to: 'c5' }, { from: 'a7', to: 'a6' },
         { from: 'c5', to: 'b6' }
       ]
+    },
+    {
+      fen: '7k/5ppp/4P3/6N1/8/B2B4/8/4K2R w - - 0 1',
+      type: 'mate2', mateIn: 2, phase: 'middlegame',
+      title: "Blackburne's Net",
+      hint: 'A knight check drives the king out of the corner. Then a bishop lands beside him, guarded by the rook.',
+      daily: '2027-01-01'
+    },
+    {
+      fen: '7k/7p/6P1/8/2B5/8/8/4K2R w - - 0 1',
+      type: 'mate1', mateIn: 1, phase: 'endgame',
+      title: "Anderssen's Mate",
+      hint: "Your pawn and bishop cover the king's escapes. The rook can take the pawn in the corner."
+    },
+    {
+      fen: '6k1/5ppp/8/4N2q/6PP/8/3BBP2/6K1 w - - 0 1',
+      type: 'win-material', phase: 'middlegame',
+      title: 'No Way Out',
+      hint: 'The queen is short of squares. Close the last door with your bishop, and every square she can reach is guarded.',
+      goal: 'Win the queen', gain: 8,
+      solution: [
+        { from: 'd2', to: 'g5' }, { from: 'h5', to: 'g4' },
+        { from: 'e2', to: 'g4' }
+      ]
     }
-
   ];
 });
